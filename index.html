@@ -1,12 +1,13 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="system">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src https://script.google.com https://script.googleusercontent.com; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'">
   <meta name="referrer" content="no-referrer">
   <meta name="robots" content="noindex, nofollow">
-  <meta name="theme-color" content="#0F1115">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#090D16">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="PassVolt">
@@ -37,11 +38,10 @@
       <label class="field-label" for="setup-code">Setup code</label>
       <input class="field" id="setup-code" placeholder="ABCD-1234-EF56" autocapitalize="characters" spellcheck="false">
       <p class="hint">Run <code>createSetupCode</code> in the Apps Script editor to get one.</p>
-      <label class="field-label" for="setup-pass">New master passphrase</label>
-      <input class="field" id="setup-pass" type="password" autocomplete="new-password" placeholder="At least 12 characters">
-      <label class="field-label" for="setup-pass2">Confirm passphrase</label>
-      <input class="field" id="setup-pass2" type="password" autocomplete="new-password">
-      <p class="warning">This passphrase can't be recovered. If you forget it, your saved logins can't be decrypted.</p>
+      <label class="field-label" for="setup-pass">New master password</label>
+      <input class="field mono" id="setup-pass" type="password" autocomplete="new-password" placeholder="At least 12 characters">
+      <label class="field-label" for="setup-pass2">Confirm master password</label>
+      <input class="field mono" id="setup-pass2" type="password" autocomplete="new-password">
       <p class="form-error" id="setup-error" role="alert"></p>
       <button type="submit" class="btn btn-primary btn-block" id="setup-btn">Create vault</button>
     </form>
@@ -53,28 +53,115 @@
     <h1 class="brand-name">PassVolt</h1>
     <p class="muted brand-sub">Secure System</p>
     <form id="unlock-form" class="auth-form" novalidate>
-      <label class="field-label" for="unlock-pass">Master passphrase</label>
-      <input class="field" id="unlock-pass" type="password" autocomplete="current-password">
+      <label class="field-label" for="unlock-pass">Master password</label>
+      <input class="field mono" id="unlock-pass" type="password" autocomplete="current-password">
       <p class="form-error" id="unlock-error" role="alert"></p>
       <button type="submit" class="btn btn-primary btn-block" id="unlock-btn">Unlock vault</button>
     </form>
+    <div id="bio-unlock-wrap" class="auth-form" hidden>
+      <div class="divider"><span>or</span></div>
+      <button type="button" class="btn btn-neon btn-block" id="bio-unlock-btn"><span data-icon="fingerprint"></span> Unlock with fingerprint or face</button>
+    </div>
+    <button type="button" class="link-btn" id="forgot-btn">Forgot master password?</button>
     <p class="muted small lock-note"><span data-icon="clock"></span> Locks after 5 min idle</p>
   </main>
+
+  <!-- Reset step 1: email code -->
+  <div id="view-reset1" class="page" hidden>
+    <header class="sheet-bar">
+      <button type="button" class="icon-btn" data-back aria-label="Back"><span data-icon="arrowLeft"></span></button>
+      <h2>Reset master password</h2>
+      <span class="bar-spacer"></span>
+    </header>
+    <form id="reset1-form" class="page-body center-col" novalidate autocomplete="off">
+      <div class="ring-icon"><span data-icon="mail"></span></div>
+      <p class="center-text" id="reset1-msg">Sending a 6-digit code to the vault owner's email…</p>
+      <div class="otp" id="otp" role="group" aria-label="6-digit code">
+        <input inputmode="numeric" aria-label="Digit 1" autocomplete="one-time-code">
+        <input inputmode="numeric" aria-label="Digit 2">
+        <input inputmode="numeric" aria-label="Digit 3">
+        <input inputmode="numeric" aria-label="Digit 4">
+        <input inputmode="numeric" aria-label="Digit 5">
+        <input inputmode="numeric" aria-label="Digit 6">
+      </div>
+      <p class="muted small" id="reset1-expiry"></p>
+      <p class="form-error" id="reset1-error" role="alert"></p>
+      <button type="submit" class="btn btn-primary btn-block" id="reset1-btn">Verify code</button>
+      <button type="button" class="link-btn muted-link" id="resend-btn" disabled>Resend code</button>
+    </form>
+  </div>
+
+  <!-- Reset step 2: unlock the vault key, choose a new password -->
+  <div id="view-reset2" class="page" hidden>
+    <header class="sheet-bar">
+      <button type="button" class="icon-btn" data-back aria-label="Back"><span data-icon="arrowLeft"></span></button>
+      <h2>Choose new password</h2>
+      <span class="bar-spacer"></span>
+    </header>
+    <form id="reset2-form" class="page-body" novalidate autocomplete="off">
+      <p class="ok-line"><span data-icon="circleCheck"></span> Email code verified</p>
+      <p class="field-label">Unlock your vault key with</p>
+      <div id="reset-bio-wrap" hidden>
+        <button type="button" class="btn btn-neon btn-block" id="reset-bio-btn"><span data-icon="fingerprint"></span> Fingerprint on this phone</button>
+        <p class="center-text muted small or-line">or recovery key</p>
+      </div>
+      <p class="ok-line" id="reset-key-ok" hidden><span data-icon="circleCheck"></span> Vault key unlocked</p>
+      <input class="field mono" id="reset-recovery" placeholder="PVRK-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX" autocapitalize="characters" spellcheck="false" aria-label="Recovery key">
+      <label class="field-label" for="reset-pass">New master password</label>
+      <input class="field mono" id="reset-pass" type="password" autocomplete="new-password" placeholder="At least 12 characters">
+      <label class="field-label" for="reset-pass2">Confirm new password</label>
+      <input class="field mono" id="reset-pass2" type="password" autocomplete="new-password">
+      <p class="form-error" id="reset2-error" role="alert"></p>
+      <button type="submit" class="btn btn-primary btn-block" id="reset2-btn">Save new password</button>
+    </form>
+  </div>
+
+  <!-- Protect: recovery key and fingerprint opt-in -->
+  <div id="view-protect" class="page" hidden>
+    <header class="sheet-bar">
+      <span class="bar-spacer"></span>
+      <h2>Protect your vault</h2>
+      <span class="bar-spacer"></span>
+    </header>
+    <div class="page-body">
+      <div id="recovery-block" hidden>
+        <p class="field-label">Save your recovery key</p>
+        <div class="card recovery-card">
+          <p class="mono recovery-key" id="recovery-key"></p>
+          <button type="button" class="pill" id="copy-recovery" data-label="Copy key"><span data-icon="copy"></span><span>Copy key</span></button>
+        </div>
+        <p class="muted small">You need this key, or a phone with fingerprint unlock turned on, to reset a forgotten master password. It's shown only once. Keep it somewhere safe, away from this phone.</p>
+      </div>
+      <div id="bio-block" hidden>
+        <label class="card toggle-card" for="bio-toggle">
+          <span data-icon="fingerprint" class="toggle-icon"></span>
+          <span class="toggle-text">Unlock with fingerprint or face on this phone</span>
+          <input type="checkbox" id="bio-toggle" class="switch">
+        </label>
+        <p class="form-error" id="bio-error" role="alert"></p>
+      </div>
+      <label class="check-line" id="saved-line" hidden>
+        <input type="checkbox" id="saved-check"> I saved my recovery key
+      </label>
+      <p class="form-error" id="protect-error" role="alert"></p>
+      <button type="button" class="btn btn-primary btn-block" id="protect-continue">Continue</button>
+    </div>
+  </div>
 
   <!-- Vault list -->
   <div id="view-vault" hidden>
     <header class="top-bar">
       <div class="top-row">
-        <h1 class="vault-title"><img src="icons/icon.svg" alt="" width="22" height="22"> Vault <span class="count" id="count">0</span></h1>
+        <h1 class="vault-title">PassVolt <span class="count" id="count">0</span></h1>
         <div class="top-actions">
-          <button type="button" class="icon-btn" id="theme-btn" aria-label="Change theme"><span data-icon="contrast"></span></button>
-          <button type="button" class="icon-btn" id="export-btn" aria-label="Export encrypted backup"><span data-icon="download"></span></button>
-          <button type="button" class="icon-btn" id="lock-btn" aria-label="Lock vault"><span data-icon="lock"></span></button>
+          <button type="button" class="icon-btn ghost" id="bio-settings-btn" aria-label="Fingerprint unlock settings" hidden><span data-icon="fingerprint"></span></button>
+          <button type="button" class="icon-btn ghost" id="export-btn" aria-label="Export encrypted backup"><span data-icon="download"></span></button>
+          <button type="button" class="icon-btn ghost" id="lock-btn" aria-label="Lock vault"><span data-icon="lock"></span></button>
         </div>
       </div>
       <label class="search">
         <span data-icon="search"></span>
-        <input type="search" id="search" placeholder="Search name, URL, or username" autocomplete="off" spellcheck="false" aria-label="Search">
+        <input type="search" id="search" placeholder="Search sites or usernames" autocomplete="off" spellcheck="false" aria-label="Search">
       </label>
     </header>
     <main id="list" class="list" aria-live="polite"></main>
@@ -87,23 +174,16 @@
       <header class="sheet-bar">
         <button type="button" class="icon-btn" id="edit-cancel" aria-label="Close"><span data-icon="x"></span></button>
         <h2 id="edit-title">Add login</h2>
-        <button type="submit" class="text-btn" id="edit-save">Save</button>
+        <button type="submit" class="btn-save" id="edit-save">Save</button>
       </header>
       <div class="sheet-body">
         <label class="field-label" for="f-name">Website name</label>
-        <input class="field" id="f-name" placeholder="GitHub" maxlength="120">
+        <input class="field" id="f-name" placeholder="Google" maxlength="120">
         <label class="field-label" for="f-url">Official URL</label>
-        <input class="field" id="f-url" type="url" inputmode="url" placeholder="https://github.com" maxlength="500" spellcheck="false" autocapitalize="off">
-        <label class="field-label" for="f-user">Username or email</label>
-        <input class="field" id="f-user" placeholder="name@example.com" maxlength="300" spellcheck="false" autocapitalize="off">
-        <label class="field-label" for="f-pass">Password</label>
-        <div class="field field-with-btns">
-          <input id="f-pass" type="password" maxlength="500" spellcheck="false" autocapitalize="off" autocomplete="new-password">
-          <button type="button" class="icon-btn" id="f-pass-toggle" aria-label="Show password"><span data-icon="eye"></span></button>
-          <button type="button" class="icon-btn" id="f-pass-gen" aria-label="Generate password"><span data-icon="refresh"></span></button>
-        </div>
-        <div class="meter"><div class="meter-fill" id="meter-fill"></div></div>
-        <p class="hint" id="meter-text"></p>
+        <input class="field" id="f-url" type="url" inputmode="url" placeholder="https://accounts.google.com" maxlength="500" spellcheck="false" autocapitalize="off">
+        <p class="field-label">Accounts</p>
+        <div id="accounts"></div>
+        <button type="button" class="add-account" id="add-account"><span data-icon="plus"></span> Add account</button>
         <p class="form-error" id="edit-error" role="alert"></p>
         <button type="button" class="danger-btn" id="edit-delete" hidden><span data-icon="trash"></span> Delete login</button>
       </div>

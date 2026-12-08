@@ -8,6 +8,9 @@
 //   GET /dev/setup-code                  -> runs createSetupCode() and returns the code
 //   GET /dev/clear-lock                  -> runs clearFailedAttemptLock()
 //   GET /dev/sheet                       -> shows what the "sheet" stores (ciphertext only)
+//   GET /dev/last-email                  -> the last email MailApp would have sent (reset codes)
+//   GET /dev/seed-v1?pass=...            -> replaces the vault with an old-format (v1) vault holding
+//                                           two sample logins, to test the v1 -> v2 upgrade
 //
 import http from 'node:http';
 import fs from 'node:fs';
@@ -26,6 +29,8 @@ const logs = [];
 const props = new Map();
 const cache = new Map(); // key -> { value, expires }
 const spreadsheets = new Map();
+const OWNER_EMAIL = 'owner@example.com';
+let lastEmail = null;
 
 function makeSheet(name) {
   let rows = [];
@@ -37,6 +42,7 @@ function makeSheet(name) {
     getLastRow() { return rows.length; },
     appendRow(r) { rows.push(r.map(strip)); return sheet; },
     deleteRow(n) { rows.splice(n - 1, 1); return sheet; },
+    deleteRows(n, count) { rows.splice(n - 1, count); return sheet; },
     getRange(r, c, nr = 1, nc = 1) {
       if (typeof r === 'string') return { setNumberFormat() { return this; } };
       return {
@@ -107,6 +113,8 @@ const sandbox = {
     MimeType: { JSON: 'application/json' },
     createTextOutput: (s) => ({ content: s, setMimeType() { return this; } }),
   },
+  MailApp: { sendEmail: (msg) => { lastEmail = msg; console.log('[MailApp] to', msg.to, '-', msg.subject); } },
+  Session: { getEffectiveUser: () => ({ getEmail: () => OWNER_EMAIL }) },
   SpreadsheetApp: {
     create: (title) => makeSpreadsheet(title),
     openById: (id) => { const ss = spreadsheets.get(id); if (!ss) throw new Error('No spreadsheet ' + id); return ss; },
@@ -146,6 +154,37 @@ function serveStatic(req, res) {
   });
 }
 
+/** Builds a vault exactly as PassVolt v1 stored it: logins encrypted straight with the password key. */
+async function seedV1(pass) {
+  const { subtle } = crypto.webcrypto;
+  const te = new TextEncoder();
+  const b64u = (b) => Buffer.from(b).toString('base64url');
+  const salt = crypto.randomBytes(16);
+  const base = await subtle.importKey('raw', te.encode(pass.normalize('NFKC')), 'PBKDF2', false, ['deriveBits']);
+  const master = await subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations: 600000 }, base, 256);
+  const hk = await subtle.importKey('raw', master, 'HKDF', false, ['deriveKey', 'deriveBits']);
+  const zero = new Uint8Array(32);
+  const authKey = Buffer.from(await subtle.deriveBits({ name: 'HKDF', hash: 'SHA-256', salt: zero, info: te.encode('passvolt/v1/auth-key') }, hk, 256)).toString('hex');
+  const vaultKey = await subtle.deriveKey({ name: 'HKDF', hash: 'SHA-256', salt: zero, info: te.encode('passvolt/v1/vault-key') }, hk, { name: 'AES-GCM', length: 256 }, false, ['encrypt']);
+
+  props.clear();
+  cache.clear();
+  const pepper = sandbox.randomHex_();
+  for (const [k, v] of Object.entries({ salt: b64u(salt), iterations: '600000', pepper, verifier: sandbox.sha256Hex_(pepper + ':' + authKey), fails: '0', lockUntil: '0' })) props.set(k, v);
+  const sheet = sandbox.getSheet_();
+  const samples = [
+    { name: 'GitHub', url: 'https://github.com/', username: 'alex.dev', password: 'h8$Kp2wN!zQ4' },
+    { name: 'Netflix', url: 'https://netflix.com/', username: 'alex@mail.com', password: 'Tv-55&rLq0Pz' },
+  ];
+  for (const e of samples) {
+    const id = crypto.randomUUID();
+    const iv = crypto.randomBytes(12);
+    const ct = await subtle.encrypt({ name: 'AES-GCM', iv, additionalData: te.encode('passvolt/v1/' + id) }, vaultKey, te.encode(JSON.stringify({ v: 1, ...e })));
+    sheet.appendRow([id, b64u(iv), b64u(ct), new Date().toISOString()]);
+  }
+  return samples.length;
+}
+
 const server = http.createServer((req, res) => {
   const { pathname } = new URL(req.url, 'http://x');
   if (pathname === '/api' && req.method === 'POST') {
@@ -168,6 +207,16 @@ const server = http.createServer((req, res) => {
   if (pathname === '/dev/clear-lock') {
     sandbox.clearFailedAttemptLock();
     res.writeHead(200, { 'Content-Type': 'text/plain' }).end('Lockout cleared');
+    return;
+  }
+  if (pathname === '/dev/last-email') {
+    res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(lastEmail, null, 2));
+    return;
+  }
+  if (pathname === '/dev/seed-v1') {
+    const pass = new URL(req.url, 'http://x').searchParams.get('pass') || 'test-passphrase-1234';
+    seedV1(pass).then((n) => res.writeHead(200, { 'Content-Type': 'text/plain' }).end(`Seeded a v1 vault with ${n} logins`),
+      (e) => res.writeHead(500).end(String(e)));
     return;
   }
   if (pathname === '/dev/sheet') {

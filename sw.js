@@ -3,7 +3,7 @@
  * Vault data never goes through here: calls to Apps Script are on another
  * origin and are left alone, so nothing secret is ever cached.
  */
-const CACHE = 'passvolt-shell-v1';
+const CACHE = 'passvolt-shell-v2';
 const SHELL = [
   './',
   'index.html',
