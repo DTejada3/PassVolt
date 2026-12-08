@@ -33,7 +33,7 @@ const HEADERS = ['id', 'iv', 'ct', 'updated'];
 const RE_HEX64 = /^[a-f0-9]{64}$/;
 const RE_ID = /^[A-Za-z0-9-]{8,64}$/;
 const RE_IV = /^[A-Za-z0-9_-]{16,24}$/;
-const RE_CT = /^[A-Za-z0-9_-]{24,60000}$/;
+const RE_CT = /^[A-Za-z0-9_-]{24,49000}$/; // a Sheets cell holds at most 50,000 characters
 const RE_SALT = /^[A-Za-z0-9_-]{22,64}$/;
 const RE_WRAPPED = /^[A-Za-z0-9_-]{40,120}$/;
 
@@ -77,6 +77,7 @@ function route_(req) {
     case 'resetComplete': return resetComplete_(req);
     case 'list': requireSession_(req); return { ok: true, entries: listEntries_() };
     case 'save': requireSession_(req); return saveEntry_(req);
+    case 'saveBatch': requireSession_(req); return saveBatch_(req);
     case 'delete': requireSession_(req); return deleteEntry_(req);
     case 'migrate': requireSession_(req); return migrate_(req);
     case 'deviceAdd': requireSession_(req); return deviceAdd_(req);
@@ -478,6 +479,39 @@ function saveEntry_(req) {
     lock.releaseLock();
   }
   return { ok: true, id: id, updated: updated };
+}
+
+/** Saves many logins in one call (used by import). New rows are appended in a single write. */
+function saveBatch_(req) {
+  if (vaultVersion_() < 2) fail_('needs_upgrade');
+  const entries = Array.isArray(req.entries) ? req.entries : fail_('bad_request');
+  if (!entries.length || entries.length > 200) fail_('bad_request');
+  const rows = entries.map(function (e) {
+    if (!e || !RE_ID.test(String(e.id)) || !RE_IV.test(String(e.iv)) || !RE_CT.test(String(e.ct))) fail_('bad_request');
+    return { id: String(e.id), iv: String(e.iv), ct: String(e.ct) };
+  });
+
+  const updated = new Date().toISOString();
+  const toRow = function (r) { return ["'" + r.id, "'" + r.iv, "'" + r.ct, "'" + updated]; };
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    const sheet = getSheet_();
+    const last = sheet.getLastRow();
+    const index = {};
+    if (last >= 2) {
+      sheet.getRange(2, 1, last - 1, 1).getValues().forEach(function (v, i) { index[String(v[0])] = i + 2; });
+    }
+    const fresh = [];
+    rows.forEach(function (r) {
+      if (index[r.id]) sheet.getRange(index[r.id], 1, 1, HEADERS.length).setValues([toRow(r)]);
+      else fresh.push(toRow(r));
+    });
+    if (fresh.length) sheet.getRange(Math.max(last, 1) + 1, 1, fresh.length, HEADERS.length).setValues(fresh);
+  } finally {
+    lock.releaseLock();
+  }
+  return { ok: true, saved: rows.length, updated: updated };
 }
 
 function deleteEntry_(req) {

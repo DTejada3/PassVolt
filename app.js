@@ -1,4 +1,4 @@
-/* PassVolt Secure System (v2)
+/* PassVolt Secure System (v3)
  *
  * Everything sensitive happens in this file, on your device.
  *
@@ -19,6 +19,7 @@ const IDLE_LOCK_MS = 5 * 60 * 1000;
 const CLIPBOARD_CLEAR_MS = 30 * 1000;
 const COPIED_FLASH_MS = 1500;
 const GEN_LENGTH = 20;
+const MAX_CT = 49000; // one Google Sheets cell
 const DEVICE_STORE = 'pv-device';
 const BIO_DISMISSED = 'pv-bio-dismissed';
 const RECOVERY_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // no I, O, 0, 1
@@ -44,6 +45,10 @@ const state = {
   revealed: new Set(),   // "id:index"
   editingId: null,
   editAccounts: [],
+  notesOpen: new Set(),  // "id:index"
+  pendingSite: null,     // a site to show in quick access once unlocked
+  importRows: [],
+  quickSite: null,      // site shown in the quick-access popup
   reset: null,           // { ticket, wkRecovery, dekRaw }
   bioSupported: false,
   lastActive: Date.now(),
@@ -74,7 +79,44 @@ const ICONS = {
   circleCheck: 'M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18zM8 12l3 3 5-6',
   edit: 'M4 20h4L19 9l-4-4L4 16zM13 7l4 4',
   fingerprint: 'M12 11v3a8 8 0 0 0 1 4M8 11a4 4 0 0 1 8 0v1.5M4.5 9A8 8 0 0 1 19 7.5M5 15a12 12 0 0 1-.5-3M16 15v1a12 12 0 0 1-1 4.5M9 21a14 14 0 0 1-1-5v-2M20 11.5a14 14 0 0 1-.4 4',
+  menu: 'M4 6h16M4 12h16M4 18h16',
+  notes: 'M5 3h11l3 3v15H5zM9 9h6M9 13h6M9 17h4',
+  fileImport: 'M14 3v4h4M6 12V5a2 2 0 0 1 2-2h6l5 5v11a2 2 0 0 1-2 2h-6M2 17h8M7 14l3 3-3 3',
+  fileSpreadsheet: 'M14 3v4h4M5 3h9l5 5v13H5zM8 11h8v6H8zM8 14h8M12 11v6',
+  bolt: 'M13 3v7h6l-8 11v-7H5l8-11z',
+  chevronRight: 'M9 6l6 6-6 6',
+  bookmark: 'M18 7v14l-6-4-6 4V7a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4z',
+  share: 'M6 9a3 3 0 1 0 0 6a3 3 0 1 0 0-6zM18 3a3 3 0 1 0 0 6a3 3 0 1 0 0-6zM18 15a3 3 0 1 0 0 6a3 3 0 1 0 0-6zM8.7 10.7l6.6-3.4M8.7 13.3l6.6 3.4',
+  link: 'M9 15l6-6M11 6l.5-.5a5 5 0 0 1 7 7l-.5.5M13 18l-.4.5a5 5 0 0 1-7-7l.4-.5',
+  device: 'M6 3h12v18H6zM11 4h2M12 17v.01',
+  user: 'M12 3a4 4 0 1 0 0 8a4 4 0 1 0 0-8zM5 21v-2a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v2',
+  google: 'M20.9 11a9 9 0 1 1-3.3-6l-2.6 2.4a5.5 5.5 0 1 0 2.1 6.6H13v-3z',
+  facebook: 'M7 10v4h3v7h4v-7h3l1-4h-4V8a1 1 0 0 1 1-1h3V3h-3a5 5 0 0 0-5 5v2z',
+  apple: 'M8.3 7C5.1 7 4 10.2 4 12.9 4 16.2 6.1 21 8.3 21c1.2-.1 1.8-.5 3.2-.5s1.6.5 3.2.5S19 17.8 19 15.6c0 0-2.6-.4-2.7-3.2 0-2.3 2.6-3.2 2.7-3.2-1.1-1.6-3.2-2.1-3.8-2.2-1.5-.1-3 1.1-3.7 1.1S9.5 7 8.3 7zM12 4a2 2 0 0 0 2-2 2 2 0 0 0-2 2',
+  github: 'M9 19c-4.3 1.4-4.3-2.5-6-3m12 5v-3.5c0-1 .1-1.4-.5-2 2.8-.3 5.5-1.4 5.5-6a4.6 4.6 0 0 0-1.3-3.2 4.2 4.2 0 0 0-.1-3.2s-1.1-.3-3.5 1.3a12.3 12.3 0 0 0-6.2 0C6.5 2.8 5.4 3.1 5.4 3.1a4.2 4.2 0 0 0-.1 3.2A4.6 4.6 0 0 0 4 9.5c0 4.6 2.7 5.7 5.5 6-.6.6-.6 1.2-.5 2V21',
 };
+
+const PROVIDERS = {
+  google: { name: 'Google', icon: 'google' },
+  facebook: { name: 'Facebook', icon: 'facebook' },
+  apple: { name: 'Apple', icon: 'apple' },
+  github: { name: 'GitHub', icon: 'github' },
+  other: { name: 'Other', icon: 'user' },
+};
+
+function providerName(a) {
+  if (a.provider === 'other') return a.providerName || 'another account';
+  return (PROVIDERS[a.provider] || PROVIDERS.other).name;
+}
+
+function providerIcon(a) {
+  return (PROVIDERS[a.provider] || PROVIDERS.other).icon;
+}
+
+function fmtDate(iso) {
+  const d = new Date(iso);
+  return isNaN(d) ? '' : d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+}
 
 function icon(name) {
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -227,18 +269,41 @@ async function wrapForRecovery(recoveryKey, dekRaw) {
 async function encryptEntry(id, entry) {
   const iv = randomBytes(12);
   const plain = te.encode(JSON.stringify({ v: 2, ...entry }));
-  const ct = await subtle.encrypt({ name: 'AES-GCM', iv, additionalData: te.encode('passvolt/v2/' + id) }, state.dek, plain);
-  return { iv: b64uEncode(iv), ct: b64uEncode(ct) };
+  const ct = b64uEncode(await subtle.encrypt({ name: 'AES-GCM', iv, additionalData: te.encode('passvolt/v2/' + id) }, state.dek, plain));
+  if (ct.length > MAX_CT) throw new AppError('entry_too_large', { name: entry.name });
+  return { iv: b64uEncode(iv), ct };
+}
+
+/**
+ * One account under a website. type "password" is a normal login; type "sso" means you sign in
+ * through another provider (Google, Apple, ...), so there's no password, only the linked account.
+ */
+function normalizeAccount(a) {
+  const type = a.type === 'sso' ? 'sso' : 'password';
+  const out = {
+    type,
+    label: String(a.label || ''),
+    username: String(a.username || ''),
+    password: type === 'sso' ? '' : String(a.password || ''),
+    notes: String(a.notes || ''),
+  };
+  if (type === 'sso') {
+    out.provider = PROVIDERS[a.provider] ? a.provider : 'other';
+    if (out.provider === 'other') out.providerName = String(a.providerName || '');
+  } else if (a.passwordUpdatedAt) {
+    out.passwordUpdatedAt = String(a.passwordUpdatedAt);
+  }
+  return out;
+}
+
+function blankAccount() {
+  return { type: 'password', label: '', username: '', password: '', notes: '' };
 }
 
 function normalizeEntry(obj) {
   let accounts = Array.isArray(obj.accounts) ? obj.accounts : [{ label: '', username: obj.username, password: obj.password }];
-  accounts = accounts.map((a) => ({
-    label: String((a && a.label) || ''),
-    username: String((a && a.username) || ''),
-    password: String((a && a.password) || ''),
-  }));
-  if (!accounts.length) accounts = [{ label: '', username: '', password: '' }];
+  accounts = accounts.map((a) => normalizeAccount(a || {}));
+  if (!accounts.length) accounts = [blankAccount()];
   return { name: String(obj.name || ''), url: String(obj.url || ''), accounts };
 }
 
@@ -335,6 +400,7 @@ function errorMessage(err) {
     case 'upgrade_failed': return "Some logins couldn't be decrypted, so the upgrade was stopped. Nothing was changed.";
     case 'prf_unsupported': return "This phone or browser can't use fingerprint unlock for PassVolt.";
     case 'bio_cancelled': return 'Fingerprint check was cancelled.';
+    case 'entry_too_large': return `${d.name || 'This login'} is too large to save. Shorten its notes or split its accounts across two logins.`;
     case 'bad_recovery': return "That recovery key doesn't match this vault. Check it and try again.";
     case 'bad_response': return 'The server sent an unexpected reply. Check that the Apps Script deployment is up to date and authorized.';
     default: return 'Something went wrong. Try again.';
@@ -345,11 +411,12 @@ function errorMessage(err) {
 /* Views                                                               */
 /* ================================================================== */
 
-const VIEWS = ['view-loading', 'view-setup', 'view-lock', 'view-reset1', 'view-reset2', 'view-protect', 'view-vault'];
+const VIEWS = ['view-loading', 'view-setup', 'view-lock', 'view-reset1', 'view-reset2', 'view-protect', 'view-vault', 'view-settings', 'view-import', 'view-quickset'];
 
 function showView(id) {
   for (const v of VIEWS) $(v).hidden = v !== id;
   $('view-edit').hidden = true;
+  $('quick').hidden = true;
   scrollTo(0, 0);
 }
 
@@ -398,6 +465,8 @@ function showLock(message) {
   showView('view-lock');
   $('unlock-error').textContent = message || '';
   $('bio-unlock-wrap').hidden = !(state.bioSupported && loadDevice());
+  $('lock-site').hidden = !state.pendingSite;
+  if (state.pendingSite) $('lock-site-text').textContent = 'Unlock to see logins for ' + state.pendingSite;
   setTimeout(() => $('unlock-pass').focus(), 50);
 }
 
@@ -507,6 +576,9 @@ function wipeSecrets() {
   state.rows.clear();
   state.entries.clear();
   state.revealed.clear();
+  state.notesOpen.clear();
+  state.importRows = [];
+  state.quickSite = null;
 }
 
 function lockVault(reason) {
@@ -518,6 +590,8 @@ function lockVault(reason) {
   $('accounts').replaceChildren();
   $('edit-form').reset();
   $('recovery-key').textContent = '';
+  $('import-list').replaceChildren();
+  $('quick-list').replaceChildren();
   showLock(reason);
 }
 
@@ -730,7 +804,6 @@ async function onBioToggle() {
     err.textContent = errorMessage(ex);
   } finally {
     toggle.disabled = false;
-    $('bio-settings-btn').hidden = !state.bioSupported;
   }
 }
 
@@ -744,8 +817,7 @@ async function onProtectContinue() {
   }
   $('recovery-key').textContent = '';
   if (state.rows.size || state.entries.size) {
-    showView('view-vault');
-    renderList();
+    showVault();
   } else {
     await loadVault().catch((ex) => toast(errorMessage(ex)));
   }
@@ -952,9 +1024,17 @@ async function loadVault() {
   const decrypted = await Promise.all(res.entries.map((r) => decryptRow(r, state.dek, 2)));
   res.entries.forEach((row, i) => state.entries.set(row.id, decrypted[i]));
   touch();
+  showVault();
+}
+
+function showVault() {
   showView('view-vault');
-  $('bio-settings-btn').hidden = !state.bioSupported;
   renderList();
+  if (state.pendingSite) {
+    const site = state.pendingSite;
+    state.pendingSite = null;
+    showQuick(site);
+  }
 }
 
 function hostOf(url) {
@@ -984,7 +1064,7 @@ function sortedIds() {
 }
 
 function searchText(e) {
-  return [e.name, e.url, ...e.accounts.flatMap((a) => [a.label, a.username])].join('\n').toLowerCase();
+  return [e.name, e.url, ...e.accounts.flatMap((a) => [a.label, a.username, a.type === 'sso' ? providerName(a) : ''])].join('\n').toLowerCase();
 }
 
 function renderList() {
@@ -1033,12 +1113,28 @@ function renderCard(id) {
       urlEl),
     h('button', { type: 'button', class: 'icon-btn card-edit', 'aria-label': `Edit ${e.name}`, dataset: { action: 'edit', id } }, icon('edit')));
 
-  const accounts = e.accounts.map((a, i) => {
-    const key = `${id}:${i}`;
+  const accounts = e.accounts.map((a, i) => renderAccount(id, a, i, e.accounts.length, false));
+  return h('article', { class: 'card' }, head, ...accounts);
+}
+
+/** One account row group. compact = quick-access popup (no notes or dates). */
+function renderAccount(id, a, i, total, compact) {
+  const key = `${id}:${i}`;
+  const who = a.label || (total > 1 ? `Account ${i + 1}` : '');
+  const parts = [who ? h('div', { class: 'account-label', text: who }) : null];
+
+  if (a.type === 'sso') {
+    const prov = providerName(a);
+    parts.push(
+      h('div', { class: 'acc-row' },
+        h('span', { class: 'provider-badge' }, icon(providerIcon(a)), h('span', { text: a.provider === 'other' ? prov || 'Other' : prov })),
+        h('span', { class: 'acc-value sso-line', text: `Signed in with ${prov}` })),
+      h('div', { class: 'acc-row' },
+        h('span', { class: 'acc-value' + (a.username ? '' : ' empty'), text: a.username || 'No linked account' }),
+        a.username ? copyPill('Account', 'copy-user', id, i) : null));
+  } else {
     const shown = state.revealed.has(key);
-    const who = a.label || (e.accounts.length > 1 ? `Account ${i + 1}` : '');
-    return h('div', { class: 'account' },
-      who ? h('div', { class: 'account-label', text: who }) : null,
+    parts.push(
       h('div', { class: 'acc-row' },
         h('span', { class: 'acc-value' + (a.username ? '' : ' empty'), text: a.username || 'No username' }),
         a.username ? copyPill('User', 'copy-user', id, i) : null),
@@ -1046,13 +1142,29 @@ function renderCard(id) {
         h('span', { class: 'acc-value secret' + (shown ? '' : ' masked'), text: shown ? a.password : '••••••••' }),
         h('button', { type: 'button', class: 'reveal', 'aria-label': shown ? 'Hide password' : 'Show password', dataset: { action: 'reveal', id, idx: i } }, icon(shown ? 'eyeOff' : 'eye')),
         a.password ? copyPill('Pass', 'copy-pass', id, i) : null));
-  });
+    if (!compact && a.passwordUpdatedAt && fmtDate(a.passwordUpdatedAt)) {
+      parts.push(h('div', { class: 'pw-date' }, icon('clock'), h('span', { text: `Password updated: ${fmtDate(a.passwordUpdatedAt)}` })));
+    }
+  }
 
-  return h('article', { class: 'card' }, head, ...accounts);
+  if (!compact && a.notes) {
+    const open = state.notesOpen.has(key);
+    parts.push(h('div', { class: 'notes-row' },
+      h('button', { type: 'button', class: 'pill pill-ghost', 'aria-expanded': String(open), dataset: { action: 'toggle-notes', id, idx: i } },
+        icon('notes'), h('span', { text: open ? 'Hide notes' : 'Show notes' }))));
+    if (open) {
+      parts.push(h('div', { class: 'notes-box' },
+        h('p', { class: 'notes-text', text: a.notes }),
+        h('div', { class: 'notes-actions' }, copyPill('Notes', 'copy-notes', id, i))));
+    }
+  }
+  return h('div', { class: 'account' }, ...parts);
 }
 
+const COPY_LABELS = { User: 'Copy username', Pass: 'Copy password', Account: 'Copy linked account', Notes: 'Copy notes' };
+
 function copyPill(label, action, id, idx) {
-  return h('button', { type: 'button', class: 'pill', 'aria-label': label === 'User' ? 'Copy username' : 'Copy password', dataset: { action, id, idx, label } },
+  return h('button', { type: 'button', class: 'pill', 'aria-label': COPY_LABELS[label] || label, dataset: { action, id, idx, label } },
     icon('copy'), h('span', { text: label }));
 }
 
@@ -1074,18 +1186,28 @@ async function onListClick(e) {
   const idx = Number(btn.dataset.idx);
   const entry = state.entries.get(id);
   const acc = entry && entry.accounts[idx];
+  const key = `${id}:${idx}`;
   if (action === 'edit') openEditor(id);
   else if (action === 'reveal') {
-    const key = `${id}:${idx}`;
     state.revealed.has(key) ? state.revealed.delete(key) : state.revealed.add(key);
-    renderList();
+    rerenderAfterToggle();
+  } else if (action === 'toggle-notes') {
+    state.notesOpen.has(key) ? state.notesOpen.delete(key) : state.notesOpen.add(key);
+    rerenderAfterToggle();
   } else if (action === 'copy-user' && acc) {
     if (await copyText(acc.username, false)) flashCopied(btn);
   } else if (action === 'copy-pass' && acc) {
     if (await copyText(acc.password, true)) flashCopied(btn);
+  } else if (action === 'copy-notes' && acc) {
+    if (await copyText(acc.notes, true)) flashCopied(btn);
   } else if (action === 'delete-broken') {
     if (confirm("Delete this unreadable login? This can't be undone.")) await removeEntry(id);
   }
+}
+
+function rerenderAfterToggle() {
+  if (!$('quick').hidden) renderQuick();
+  else renderList();
 }
 
 async function copyText(text, sensitive) {
@@ -1109,19 +1231,36 @@ async function copyText(text, sensitive) {
 /* Add / edit                                                          */
 /* ================================================================== */
 
-function openEditor(id) {
+function openEditor(id, prefill) {
   const e = id ? state.entries.get(id) : null;
   state.editingId = e ? id : null;
-  state.editAccounts = e ? e.accounts.map((a) => ({ ...a })) : [{ label: '', username: '', password: '' }];
+  // _orig* remember the saved password, so the "updated" date only changes when the password does.
+  state.editAccounts = e
+    ? e.accounts.map((a) => ({ ...editorAccount(a), _origPassword: a.password, _origUpdatedAt: a.passwordUpdatedAt || '' }))
+    : [editorAccount(blankAccount())];
   $('edit-title').textContent = e ? 'Edit login' : 'Add login';
-  $('f-name').value = e ? e.name : '';
-  $('f-url').value = e ? e.url : '';
+  $('f-name').value = e ? e.name : (prefill && prefill.name) || '';
+  $('f-url').value = e ? e.url : (prefill && prefill.url) || '';
   $('edit-delete').hidden = !e;
   $('edit-error').textContent = '';
   renderAccountEditors();
+  $('quick').hidden = true;
   $('view-edit').hidden = false;
   $('view-edit').scrollTop = 0;
   setTimeout(() => $('f-name').focus(), 50);
+}
+
+/** Editor copy of an account: keeps both password and provider fields so switching type loses nothing. */
+function editorAccount(a) {
+  return {
+    type: a.type === 'sso' ? 'sso' : 'password',
+    label: a.label || '',
+    username: a.username || '',
+    password: a.password || '',
+    notes: a.notes || '',
+    provider: a.provider || 'google',
+    providerName: a.providerName || '',
+  };
 }
 
 function closeEditor() {
@@ -1135,17 +1274,49 @@ function closeEditor() {
 function renderAccountEditors() {
   const many = state.editAccounts.length > 1;
   $('accounts').replaceChildren(...state.editAccounts.map((a, i) => {
-    const pass = h('input', { type: 'password', value: a.password, maxlength: '500', spellcheck: 'false', autocapitalize: 'off', autocomplete: 'new-password', 'aria-label': `Password for account ${i + 1}`, dataset: { field: 'password', idx: i } });
+    const n = i + 1;
+    const sso = a.type === 'sso';
+    const seg = h('div', { class: 'seg', role: 'group', 'aria-label': `Account ${n} type` },
+      h('button', { type: 'button', class: sso ? '' : 'on', 'aria-pressed': String(!sso), text: 'Password', dataset: { accAction: 'type', type: 'password', idx: i } }),
+      h('button', { type: 'button', class: sso ? 'on' : '', 'aria-pressed': String(sso), text: 'Sign in with…', dataset: { accAction: 'type', type: 'sso', idx: i } }));
+
+    let body;
+    if (sso) {
+      const chips = h('div', { class: 'chips', role: 'group', 'aria-label': 'Provider' },
+        ...Object.entries(PROVIDERS).map(([key, p]) =>
+          h('button', { type: 'button', class: 'chip' + (a.provider === key ? ' on' : ''), 'aria-pressed': String(a.provider === key), dataset: { accAction: 'provider', provider: key, idx: i } },
+            icon(p.icon), h('span', { text: p.name }))));
+      body = [
+        h('p', { class: 'sub-label', text: 'Signs in with' }),
+        chips,
+        a.provider === 'other'
+          ? h('input', { class: 'field', placeholder: 'Provider name, like Microsoft', value: a.providerName, maxlength: '60', 'aria-label': `Provider name for account ${n}`, dataset: { field: 'providerName', idx: i } })
+          : null,
+        h('p', { class: 'sub-label', text: 'Linked account' }),
+        h('input', { class: 'field', placeholder: `Email or username used with ${a.provider === 'other' ? 'that provider' : PROVIDERS[a.provider].name}`, value: a.username, maxlength: '300', spellcheck: 'false', autocapitalize: 'off', 'aria-label': `Linked account for account ${n}`, dataset: { field: 'username', idx: i } }),
+      ];
+    } else {
+      const pass = h('input', { type: 'password', value: a.password, maxlength: '500', spellcheck: 'false', autocapitalize: 'off', autocomplete: 'new-password', 'aria-label': `Password for account ${n}`, dataset: { field: 'password', idx: i } });
+      const date = a._origUpdatedAt && fmtDate(a._origUpdatedAt);
+      body = [
+        h('input', { class: 'field', placeholder: 'Username or email', value: a.username, maxlength: '300', spellcheck: 'false', autocapitalize: 'off', 'aria-label': `Username for account ${n}`, dataset: { field: 'username', idx: i } }),
+        h('div', { class: 'field field-with-btns' }, pass,
+          h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Show password', dataset: { accAction: 'toggle', idx: i } }, icon('eye')),
+          h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Generate password', dataset: { accAction: 'generate', idx: i } }, icon('refresh'))),
+        h('div', { class: 'meter' }, h('div', { class: 'meter-fill', dataset: { meter: i } })),
+        h('p', { class: 'hint', dataset: { meterText: i } }),
+        date ? h('p', { class: 'pw-date', dataset: { pwDate: i } }, icon('clock'), h('span', { text: `Password updated: ${date}` })) : null,
+      ];
+    }
+
     return h('div', { class: 'card acc-editor' },
       h('div', { class: 'acc-editor-head' },
-        h('input', { class: 'field', placeholder: many ? `Label, like Personal or Work` : 'Label (optional)', value: a.label, maxlength: '60', 'aria-label': `Label for account ${i + 1}`, dataset: { field: 'label', idx: i } }),
-        many ? h('button', { type: 'button', class: 'icon-btn', 'aria-label': `Remove account ${i + 1}`, dataset: { accAction: 'remove', idx: i } }, icon('x')) : null),
-      h('input', { class: 'field', placeholder: 'Username or email', value: a.username, maxlength: '300', spellcheck: 'false', autocapitalize: 'off', 'aria-label': `Username for account ${i + 1}`, dataset: { field: 'username', idx: i } }),
-      h('div', { class: 'field field-with-btns' }, pass,
-        h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Show password', dataset: { accAction: 'toggle', idx: i } }, icon('eye')),
-        h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Generate password', dataset: { accAction: 'generate', idx: i } }, icon('refresh'))),
-      h('div', { class: 'meter' }, h('div', { class: 'meter-fill', dataset: { meter: i } })),
-      h('p', { class: 'hint', dataset: { meterText: i } }));
+        h('input', { class: 'field', placeholder: many ? `Label, like Personal or Work` : 'Label (optional)', value: a.label, maxlength: '60', 'aria-label': `Label for account ${n}`, dataset: { field: 'label', idx: i } }),
+        many ? h('button', { type: 'button', class: 'icon-btn', 'aria-label': `Remove account ${n}`, dataset: { accAction: 'remove', idx: i } }, icon('x')) : null),
+      seg,
+      ...body,
+      h('p', { class: 'sub-label', text: 'Notes (optional)' }),
+      h('textarea', { class: 'field', rows: '3', placeholder: 'Security questions, PIN hints, backup codes…', value: a.notes, maxlength: '2000', 'aria-label': `Notes for account ${n}`, dataset: { field: 'notes', idx: i } }));
   }));
   state.editAccounts.forEach((_, i) => updateMeter(i));
 }
@@ -1153,37 +1324,54 @@ function renderAccountEditors() {
 function onAccountsInput(e) {
   const { field, idx } = e.target.dataset;
   if (!field) return;
-  state.editAccounts[Number(idx)][field] = e.target.value;
-  if (field === 'password') updateMeter(Number(idx));
+  const i = Number(idx);
+  state.editAccounts[i][field] = e.target.value;
+  if (field === 'password') {
+    updateMeter(i);
+    const date = $('accounts').querySelector(`[data-pw-date="${i}"]`);
+    if (date) date.hidden = state.editAccounts[i].password !== state.editAccounts[i]._origPassword;
+  }
 }
 
 function onAccountsClick(e) {
   const btn = e.target.closest('[data-acc-action]');
   if (!btn) return;
   const i = Number(btn.dataset.idx);
+  const acc = state.editAccounts[i];
   const passInput = $('accounts').querySelector(`input[data-field="password"][data-idx="${i}"]`);
-  if (btn.dataset.accAction === 'remove') {
+  const action = btn.dataset.accAction;
+  if (action === 'remove') {
     state.editAccounts.splice(i, 1);
     renderAccountEditors();
-  } else if (btn.dataset.accAction === 'toggle') {
+  } else if (action === 'type') {
+    if (acc.type === btn.dataset.type) return;
+    acc.type = btn.dataset.type;
+    renderAccountEditors();
+  } else if (action === 'provider') {
+    acc.provider = btn.dataset.provider;
+    renderAccountEditors();
+    if (acc.provider === 'other') $('accounts').querySelector(`input[data-field="providerName"][data-idx="${i}"]`).focus();
+  } else if (action === 'toggle') {
     const show = passInput.type === 'password';
     passInput.type = show ? 'text' : 'password';
     setIcon(btn, show ? 'eyeOff' : 'eye');
     btn.setAttribute('aria-label', show ? 'Hide password' : 'Show password');
-  } else if (btn.dataset.accAction === 'generate') {
+  } else if (action === 'generate') {
     const pw = generatePassword();
-    state.editAccounts[i].password = pw;
+    acc.password = pw;
     passInput.value = pw;
     passInput.type = 'text';
     const toggle = btn.previousElementSibling;
     setIcon(toggle, 'eyeOff');
     toggle.setAttribute('aria-label', 'Hide password');
     updateMeter(i);
+    const date = $('accounts').querySelector(`[data-pw-date="${i}"]`);
+    if (date) date.hidden = true;
   }
 }
 
 function onAddAccount() {
-  state.editAccounts.push({ label: '', username: '', password: '' });
+  state.editAccounts.push(editorAccount(blankAccount()));
   renderAccountEditors();
   const inputs = $('accounts').querySelectorAll('input[data-field="username"]');
   inputs[inputs.length - 1].focus();
@@ -1208,14 +1396,29 @@ async function onSave(e) {
   err.textContent = '';
   const name = $('f-name').value.trim();
   const url = normalizeUrl($('f-url').value);
-  const accounts = state.editAccounts
-    .map((a) => ({ label: a.label.trim(), username: a.username.trim(), password: a.password }))
-    .filter((a) => a.label || a.username || a.password);
+  const now = new Date().toISOString();
+  const drafts = state.editAccounts.filter((a) =>
+    a.label.trim() || a.username.trim() || a.notes.trim() || (a.type === 'password' ? a.password : a.provider === 'other' && a.providerName.trim()));
   if (!name) return void (err.textContent = 'Enter a website name.');
   if (url === null) return void (err.textContent = 'Enter a valid web address, like https://github.com.');
-  if (!accounts.length) return void (err.textContent = 'Add at least one account with a username or password.');
-  const missing = accounts.findIndex((a) => !a.password);
-  if (missing !== -1) return void (err.textContent = `Account ${missing + 1} needs a password. Tap the refresh icon to generate one.`);
+  if (!drafts.length) return void (err.textContent = 'Add at least one account.');
+  for (let i = 0; i < drafts.length; i++) {
+    const a = drafts[i];
+    const n = drafts.length > 1 ? `Account ${i + 1}` : 'This account';
+    if (a.type === 'password' && !a.password) return void (err.textContent = `${n} needs a password. Tap the refresh icon to generate one.`);
+    if (a.type === 'sso' && a.provider === 'other' && !a.providerName.trim()) return void (err.textContent = `${n} needs a provider name.`);
+    if (a.type === 'sso' && !a.username.trim()) return void (err.textContent = `${n} needs the linked account, like the email you sign in with.`);
+  }
+  const accounts = drafts.map((a) => normalizeAccount({
+    type: a.type,
+    label: a.label.trim(),
+    username: a.username.trim(),
+    password: a.password,
+    notes: a.notes.replace(/\s+$/, ''),
+    provider: a.provider,
+    providerName: a.providerName.trim(),
+    passwordUpdatedAt: a.type === 'password' ? (a.password !== a._origPassword ? now : a._origUpdatedAt) : '',
+  }));
 
   const id = state.editingId || crypto.randomUUID();
   const entry = { name, url, accounts };
@@ -1226,7 +1429,9 @@ async function onSave(e) {
     const res = await api('save', { id, iv, ct });
     state.rows.set(id, { id, iv, ct, updated: res.updated });
     state.entries.set(id, entry);
-    for (const k of [...state.revealed]) if (k.startsWith(id + ':')) state.revealed.delete(k);
+    for (const set of [state.revealed, state.notesOpen]) {
+      for (const k of [...set]) if (k.startsWith(id + ':')) set.delete(k);
+    }
     closeEditor();
     renderList();
     toast('Saved');
@@ -1336,6 +1541,392 @@ function exportBackup() {
 }
 
 /* ================================================================== */
+/* Settings                                                            */
+/* ================================================================== */
+
+function openSettings() {
+  showView('view-settings');
+  $('settings-error').textContent = '';
+  $('menu-bio').hidden = !state.bioSupported;
+  syncSettingsBio();
+}
+
+function syncSettingsBio() {
+  const on = !!loadDevice();
+  $('settings-bio-toggle').checked = on;
+  $('settings-bio-state').textContent = on ? 'On for this phone' : 'Off for this phone';
+}
+
+async function onSettingsBio() {
+  const toggle = $('settings-bio-toggle');
+  const err = $('settings-error');
+  err.textContent = '';
+  toggle.disabled = true;
+  try {
+    if (toggle.checked) {
+      await enableBiometric();
+      toast('Fingerprint unlock is on for this phone');
+    } else {
+      await disableBiometric();
+      toast('Fingerprint unlock is off for this phone');
+    }
+  } catch (ex) {
+    err.textContent = errorMessage(ex);
+  } finally {
+    toggle.disabled = false;
+    syncSettingsBio();
+  }
+}
+
+function appUrl() {
+  return location.origin + location.pathname;
+}
+
+function openQuickSetup() {
+  showView('view-quickset');
+  const url = appUrl();
+  $('bookmarklet').textContent = `javascript:(()=>{window.open('${url}#site='+encodeURIComponent(location.hostname),'_blank')})()`;
+  $('direct-link').textContent = `${url}#site=example.com`;
+}
+
+/* ================================================================== */
+/* Import from Google Passwords (.csv)                                 */
+/* ================================================================== */
+
+const IMPORT_MAX_BYTES = 5 * 1024 * 1024;
+const BATCH_SIZE = 200;
+
+/** RFC 4180 CSV: quoted fields may hold commas, quotes ("") and line breaks. */
+function parseCsv(text) {
+  const rows = [];
+  let row = [];
+  let field = '';
+  let quoted = false;
+  if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quoted) {
+      if (c === '"') {
+        if (text[i + 1] === '"') { field += '"'; i++; } else quoted = false;
+      } else field += c;
+    } else if (c === '"') quoted = true;
+    else if (c === ',') { row.push(field); field = ''; }
+    else if (c === '\n' || c === '\r') {
+      if (c === '\r' && text[i + 1] === '\n') i++;
+      row.push(field); field = '';
+      if (row.some((f) => f !== '')) rows.push(row);
+      row = [];
+    } else field += c;
+  }
+  row.push(field);
+  if (row.some((f) => f !== '')) rows.push(row);
+  return rows;
+}
+
+/** Turns one CSV login into { name, url, key }. key groups logins that belong to the same site. */
+function importSite(name, rawUrl) {
+  const u = rawUrl.trim();
+  if (/^android:\/\//i.test(u)) {
+    const pkg = (u.match(/@([^/]+)/) || [])[1] || '';
+    const label = name || pkg || 'Android app';
+    return { name: label, url: '', key: 'app:' + label.toLowerCase() };
+  }
+  const href = u ? normalizeUrl(u) : '';
+  if (href) {
+    const parsed = new URL(href);
+    const host = parsed.host.replace(/^www\./, '').toLowerCase();
+    return { name: name || host, url: parsed.origin + '/', key: host };
+  }
+  const label = name || u || 'Untitled';
+  return { name: label, url: '', key: 'name:' + label.toLowerCase() };
+}
+
+function entryKey(e) {
+  if (e.url) {
+    const host = hostOf(e.url).toLowerCase();
+    if (host) return host;
+  }
+  return 'name:' + e.name.toLowerCase();
+}
+
+function openImport() {
+  state.importRows = [];
+  $('import-file').value = '';
+  $('import-file-name').textContent = 'Choose .csv file';
+  $('import-file-ok').hidden = true;
+  $('import-error').textContent = '';
+  $('import-preview').hidden = true;
+  $('import-list').replaceChildren();
+  showView('view-import');
+}
+
+async function onImportFile() {
+  const input = $('import-file');
+  const file = input.files && input.files[0];
+  const err = $('import-error');
+  err.textContent = '';
+  $('import-preview').hidden = true;
+  state.importRows = [];
+  if (!file) return;
+  $('import-file-name').textContent = file.name;
+  $('import-file-ok').hidden = true;
+  if (file.size > IMPORT_MAX_BYTES) return void (err.textContent = 'That file is too big. A password export is usually well under 1 MB.');
+
+  let rows;
+  try {
+    rows = parseCsv(await file.text());
+  } catch {
+    return void (err.textContent = "Couldn't read that file.");
+  } finally {
+    input.value = '';
+  }
+  const header = (rows.shift() || []).map((c) => c.trim().toLowerCase());
+  const col = (...names) => header.findIndex((c) => names.includes(c));
+  const ci = { name: col('name', 'title'), url: col('url', 'website', 'origin'), user: col('username', 'login', 'user'), pass: col('password'), note: col('note', 'notes') };
+  if (ci.pass === -1 || (ci.user === -1 && ci.url === -1)) {
+    return void (err.textContent = "This doesn't look like a Google Passwords export. It needs name, url, username and password columns.");
+  }
+
+  // What's already in the vault, so repeats start unticked.
+  const existing = new Set();
+  for (const e of state.entries.values()) {
+    if (!e) continue;
+    for (const a of e.accounts) existing.add(entryKey(e) + '\n' + a.username.toLowerCase());
+  }
+  const seen = new Set();
+  const get = (r, i) => (i === -1 ? '' : String(r[i] || ''));
+  for (const r of rows) {
+    const username = get(r, ci.user).trim();
+    const password = get(r, ci.pass);
+    if (!username && !password) continue;
+    const site = importSite(get(r, ci.name).trim(), get(r, ci.url));
+    const k = site.key + '\n' + username.toLowerCase();
+    const inVault = existing.has(k);
+    const repeat = seen.has(k + '\n' + password);
+    seen.add(k + '\n' + password);
+    state.importRows.push({ ...site, username, password, note: get(r, ci.note).trim(), dup: inVault ? 'Already saved' : repeat ? 'Repeat in file' : '', checked: !inVault && !repeat });
+  }
+  if (!state.importRows.length) return void (err.textContent = 'No logins were found in that file.');
+  $('import-file-ok').hidden = false;
+  renderImport();
+  $('import-preview').hidden = false;
+}
+
+function renderImport() {
+  const groups = new Map();
+  state.importRows.forEach((r, i) => {
+    if (!groups.has(r.key)) groups.set(r.key, { name: r.key.startsWith('app:') || r.key.startsWith('name:') ? r.name : r.key, idx: [] });
+    groups.get(r.key).idx.push(i);
+  });
+  const sorted = [...groups.values()].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+  const nodes = [];
+  for (const g of sorted) {
+    nodes.push(h('div', { class: 'import-group', text: g.idx.length > 1 ? `${g.name} · ${g.idx.length} accounts` : g.name }));
+    for (const i of g.idx) {
+      const r = state.importRows[i];
+      nodes.push(h('label', { class: 'import-row' },
+        h('input', { type: 'checkbox', checked: r.checked, dataset: { idx: i }, 'aria-label': `Import ${r.username || 'login'} for ${g.name}` }),
+        h('span', { class: 'import-row-text' },
+          h('span', { text: r.username || 'No username' }),
+          h('span', { class: 'muted small', text: r.note ? 'Password · has a note' : 'Password' })),
+        r.dup ? h('span', { class: 'tag tag-warn', text: r.dup }) : null));
+    }
+  }
+  $('import-list').replaceChildren(...nodes);
+  updateImportSummary();
+}
+
+function updateImportSummary() {
+  const rows = state.importRows;
+  const sel = rows.filter((r) => r.checked);
+  const sites = new Set(sel.map((r) => r.key)).size;
+  $('import-summary').textContent = `${sel.length} of ${rows.length} logins selected · ${sites} ${sites === 1 ? 'site' : 'sites'}`;
+  $('import-toggle-all').textContent = sel.length === rows.length ? 'Clear all' : 'Select all';
+  const btn = $('import-btn');
+  btn.disabled = !sel.length;
+  btn.textContent = sel.length ? `Encrypt and import ${sel.length}` : 'Encrypt and import';
+}
+
+function onImportListChange(e) {
+  const cb = e.target.closest('input[type="checkbox"]');
+  if (!cb) return;
+  state.importRows[Number(cb.dataset.idx)].checked = cb.checked;
+  updateImportSummary();
+}
+
+function onImportToggleAll() {
+  const all = state.importRows.every((r) => r.checked);
+  for (const r of state.importRows) r.checked = !all;
+  for (const cb of $('import-list').querySelectorAll('input[type="checkbox"]')) cb.checked = !all;
+  updateImportSummary();
+}
+
+async function onImport() {
+  const err = $('import-error');
+  err.textContent = '';
+  const picked = state.importRows.filter((r) => r.checked);
+  if (!picked.length) return;
+  const now = new Date().toISOString();
+
+  // Merge into an existing login for the same site, or start a new one.
+  const byKey = new Map();
+  for (const [id, e] of state.entries) if (e && !byKey.has(entryKey(e))) byKey.set(entryKey(e), id);
+  const changed = new Map(); // id -> entry
+  for (const r of picked) {
+    let id = byKey.get(r.key);
+    if (!id) {
+      id = crypto.randomUUID();
+      byKey.set(r.key, id);
+      changed.set(id, { name: r.name, url: r.url, accounts: [] });
+    } else if (!changed.has(id)) {
+      const e = state.entries.get(id);
+      changed.set(id, { ...e, accounts: e.accounts.map((a) => ({ ...a })) });
+    }
+    changed.get(id).accounts.push(normalizeAccount({ type: 'password', username: r.username, password: r.password, notes: r.note, passwordUpdatedAt: now }));
+  }
+
+  const btn = $('import-btn');
+  setBusy(btn, true, 'Encrypting…');
+  const items = [...changed];
+  let saved = 0;
+  try {
+    for (let i = 0; i < items.length; i += BATCH_SIZE) {
+      const chunk = items.slice(i, i + BATCH_SIZE);
+      const rows = await Promise.all(chunk.map(async ([id, entry]) => ({ id, ...(await encryptEntry(id, entry)) })));
+      btn.textContent = `Saving ${Math.min(i + BATCH_SIZE, items.length)} of ${items.length} sites…`;
+      await api('saveBatch', { entries: rows });
+      const updated = new Date().toISOString();
+      chunk.forEach(([id, entry], j) => {
+        state.rows.set(id, { ...rows[j], updated });
+        state.entries.set(id, entry);
+      });
+      saved += chunk.reduce((n, [id]) => n + picked.filter((r) => byKey.get(r.key) === id).length, 0);
+    }
+  } catch (ex) {
+    setBusy(btn, false);
+    err.textContent = (saved ? `${saved} logins were imported, then it stopped. ` : '') + errorMessage(ex);
+    return;
+  }
+  setBusy(btn, false);
+  state.importRows = [];
+  $('import-list').replaceChildren();
+  showVault();
+  toast(`Imported ${picked.length} ${picked.length === 1 ? 'login' : 'logins'}`);
+}
+
+/* ================================================================== */
+/* Quick access: #site=, ?site=, share target                          */
+/* ================================================================== */
+
+function siteFromText(text) {
+  const t = String(text || '').trim();
+  if (!t) return '';
+  const m = t.match(/https?:\/\/[^\s"'<>]+/i);
+  if (m) {
+    try { return new URL(m[0]).hostname.replace(/^www\./, '').toLowerCase(); } catch { /* fall through */ }
+  }
+  const bare = t.toLowerCase().replace(/^www\./, '').replace(/[/?#].*$/, '');
+  return /^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(bare) ? bare : '';
+}
+
+/** Reads a site from the address (and then removes it), so a refresh doesn't reopen the popup. */
+function takeIncomingSite() {
+  const hash = new URLSearchParams(location.hash.replace(/^#/, ''));
+  const query = new URLSearchParams(location.search);
+  const site = siteFromText(hash.get('site')) || siteFromText(query.get('site')) ||
+    siteFromText(query.get('url')) || siteFromText(query.get('text')) || siteFromText(query.get('title'));
+  if (hash.has('site') || ['site', 'url', 'text', 'title'].some((k) => query.has(k))) {
+    history.replaceState(null, '', location.pathname);
+  }
+  return site;
+}
+
+function onIncomingSite() {
+  const site = takeIncomingSite();
+  if (!site) return;
+  if (state.dek) {
+    closeEditor();
+    if ($('view-vault').hidden) showView('view-vault');
+    renderList();
+    showQuick(site);
+  } else {
+    state.pendingSite = site;
+    if (!$('view-lock').hidden) {
+      $('lock-site').hidden = false;
+      $('lock-site-text').textContent = 'Unlock to see logins for ' + site;
+    }
+  }
+}
+
+/** example.co.uk -> example.co.uk, mail.google.com -> google.com (close enough for matching logins). */
+function baseDomain(host) {
+  const parts = host.split('.');
+  if (parts.length <= 2) return host;
+  const n = parts.length;
+  return parts[n - 1].length <= 2 && parts[n - 2].length <= 3 ? parts.slice(-3).join('.') : parts.slice(-2).join('.');
+}
+
+function matchSite(site) {
+  const s = site.toLowerCase().replace(/^www\./, '');
+  const base = baseDomain(s);
+  const byHost = [];
+  const byName = [];
+  const word = base.split('.')[0];
+  for (const id of sortedIds()) {
+    const e = state.entries.get(id);
+    if (!e) continue;
+    let host = '';
+    try { host = e.url ? new URL(e.url).hostname.replace(/^www\./, '').toLowerCase() : ''; } catch { /* no url */ }
+    if (host && (host === s || host.endsWith('.' + s) || s.endsWith('.' + host) || baseDomain(host) === base)) byHost.push(id);
+    else if (word.length >= 3 && e.name.toLowerCase().replace(/\s+/g, '').includes(word)) byName.push(id);
+  }
+  return byHost.length ? byHost : byName;
+}
+
+function showQuick(site) {
+  state.quickSite = site;
+  renderQuick();
+  $('quick').hidden = false;
+  setTimeout(() => $('quick-close').focus(), 50);
+}
+
+function renderQuick() {
+  const site = state.quickSite;
+  if (!site) return;
+  const ids = matchSite(site);
+  $('quick-site').textContent = site;
+  const total = ids.reduce((n, id) => n + state.entries.get(id).accounts.length, 0);
+  $('quick-count').textContent = total ? `${total} ${total === 1 ? 'login' : 'logins'} found` : 'No logins found';
+  if (!ids.length) {
+    $('quick-list').replaceChildren(
+      h('p', { class: 'quick-empty', text: `Nothing saved for ${site} yet.` }),
+      h('button', { type: 'button', class: 'btn btn-secondary btn-block', id: 'quick-add' }, icon('plus'), h('span', { text: `Add a login for ${site}` })));
+    return;
+  }
+  $('quick-list').replaceChildren(...ids.flatMap((id) => {
+    const e = state.entries.get(id);
+    return [h('div', { class: 'quick-entry', text: e.name }), ...e.accounts.map((a, i) => renderAccount(id, a, i, e.accounts.length, true))];
+  }));
+}
+
+function closeQuick() {
+  $('quick').hidden = true;
+  state.quickSite = null;
+  renderList();
+}
+
+function onQuickListClick(e) {
+  if (e.target.closest('#quick-add')) {
+    const site = state.quickSite;
+    const word = baseDomain(site).split('.')[0];
+    closeQuick();
+    openEditor(null, { name: word.charAt(0).toUpperCase() + word.slice(1), url: 'https://' + site });
+    return;
+  }
+  onListClick(e);
+}
+
+/* ================================================================== */
 /* Wire up                                                             */
 /* ================================================================== */
 
@@ -1367,8 +1958,30 @@ async function init() {
   $('saved-check').addEventListener('change', () => ($('protect-error').textContent = ''));
   $('protect-continue').addEventListener('click', onProtectContinue);
   $('lock-btn').addEventListener('click', () => lockVault());
-  $('bio-settings-btn').addEventListener('click', () => showProtect({}));
-  $('export-btn').addEventListener('click', exportBackup);
+  $('menu-btn').addEventListener('click', openSettings);
+  for (const b of document.querySelectorAll('[data-to-vault]')) b.addEventListener('click', showVault);
+  for (const b of document.querySelectorAll('[data-to-settings]')) b.addEventListener('click', openSettings);
+  $('menu-import').addEventListener('click', openImport);
+  $('menu-quick').addEventListener('click', openQuickSetup);
+  $('menu-export').addEventListener('click', exportBackup);
+  $('settings-bio-toggle').addEventListener('change', onSettingsBio);
+  $('import-file').addEventListener('change', onImportFile);
+  $('import-list').addEventListener('change', onImportListChange);
+  $('import-toggle-all').addEventListener('click', onImportToggleAll);
+  $('import-btn').addEventListener('click', onImport);
+  $('copy-bookmarklet').addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    if (await copyText($('bookmarklet').textContent, false)) flashCopied(btn);
+  });
+  $('quick-list').addEventListener('click', onQuickListClick);
+  $('quick-close').addEventListener('click', closeQuick);
+  $('quick-open').addEventListener('click', () => {
+    if (state.quickSite) window.open('https://' + state.quickSite, '_blank', 'noopener');
+  });
+  $('quick').addEventListener('click', (e) => {
+    if (e.target === e.currentTarget) closeQuick();
+  });
+  addEventListener('hashchange', onIncomingSite);
   $('add-btn').addEventListener('click', () => openEditor(null));
   $('search').addEventListener('input', renderList);
   $('list').addEventListener('click', onListClick);
@@ -1380,7 +1993,9 @@ async function init() {
   $('add-account').addEventListener('click', onAddAccount);
 
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && !$('view-edit').hidden) closeEditor();
+    if (e.key !== 'Escape') return;
+    if (!$('view-edit').hidden) closeEditor();
+    else if (!$('quick').hidden) closeQuick();
   });
   for (const ev of ['pointerdown', 'keydown', 'input', 'scroll', 'touchstart']) {
     addEventListener(ev, touch, { passive: true, capture: true });
@@ -1394,6 +2009,7 @@ async function init() {
     navigator.serviceWorker.register('sw.js').catch(() => {});
   }
 
+  state.pendingSite = takeIncomingSite() || null;
   state.bioSupported = await detectBiometric();
   boot();
 }

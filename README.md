@@ -27,6 +27,33 @@ Because this repo is public, nothing secret is stored in the code. The Apps Scri
 
 The email code alone can't open the vault. Without the recovery key or an enrolled phone, a forgotten password means the logins can't be decrypted.
 
+## Logins, accounts and notes
+
+- A website can hold several accounts (Personal, Work, …).
+- Each account is either a **password** login or **Sign in with…** (Google, Facebook, Apple, GitHub, or another provider you name). Sign-in accounts store no password, only the linked account, with an **Account** copy button.
+- Every account can carry private **notes** (security questions, PIN hints, backup codes). Notes are hidden until you tap **Show notes**, and are encrypted like everything else.
+- Password logins show **Password updated: [date]**. The date changes only when the password itself changes.
+
+## Import from Google Passwords
+
+1. In Google Password Manager, open **Settings → Export passwords**. You get a `.csv` file with `name,url,username,password,note` columns.
+2. In PassVolt, open the menu (☰) → **Import from Google Passwords** and choose that file.
+3. Review the list. Logins are grouped by site, and ones already in your vault start unticked. Tap **Encrypt and import**.
+
+The file is read and encrypted on your device, then saved in batches of up to 200 sites. Logins for a site you already have are added as extra accounts on that site. **Delete the `.csv` afterwards**: it holds your passwords as plain text.
+
+## Quick access
+
+Open PassVolt straight to the logins for a site:
+
+- **Link:** `https://dtejada3.github.io/PassVolt/#site=github.com` (also `?site=`).
+- **Bookmark button:** menu → **Quick access** → **Copy bookmark**. Save it as a bookmark called PassVolt and tap it on any site.
+- **Share (Android):** install PassVolt from Chrome, then use **Share → PassVolt** on any page. This uses the manifest's `share_target`, which passes the page as `?url=…&text=…&title=…`.
+
+If the vault is locked, PassVolt asks you to unlock first, then shows the matching logins. The site is removed from the address bar once it's read, and nothing about it is sent to the server.
+
+Web apps can't watch which app or tab you open, so automatic detection would need a separate native Android app using the Autofill service. That isn't part of PassVolt.
+
 ## First-time setup
 
 1. Push the back end and deploy it (see below).
