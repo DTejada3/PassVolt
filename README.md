@@ -38,6 +38,10 @@ The email code alone can't open the vault. Without the recovery key or an enroll
 
 Each website starts collapsed: monogram, name, domain link, an "N accounts" badge when there's more than one, and a chevron. Tap the header to open its accounts, copy buttons, notes and dates; tap again to close it, which also hides any password you revealed. **Expand all / Collapse all** sits next to the search bar. While you search, matching sites open automatically, and clearing the search puts them back. Which cards are open is kept in memory only and resets when the vault locks.
 
+## Site photo icons
+
+In the editor, **Icon → Upload photo** lets you pick a photo (camera or gallery on a phone) to use as the site's icon instead of its first letter. The photo is center-cropped to a square and shrunk to 96 × 96 on your device (usually a few KB), then stored inside the login itself, so it's encrypted like everything else and the sheet never holds a readable image. JPG, PNG, WebP and GIF work (HEIC where the browser can open it); SVG files aren't accepted. **Remove** goes back to the letter.
+
 ## Import from Google Passwords
 
 1. In Google Password Manager, open **Settings → Export passwords**. You get a `.csv` file with `name,url,username,password,note` columns.

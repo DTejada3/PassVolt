@@ -15,9 +15,9 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
-  <meta name="pv-build" content="3.2.0">
-  <link rel="stylesheet" href="styles.css?v=3.2.0">
-  <script src="app.js?v=3.2.0" defer></script>
+  <meta name="pv-build" content="3.3.0">
+  <link rel="stylesheet" href="styles.css?v=3.3.0">
+  <script src="app.js?v=3.3.0" defer></script>
 </head>
 <body>
   <!-- Loading -->
@@ -219,7 +219,7 @@
         <span class="menu-text"><span>Export encrypted backup</span><span class="muted small">Download a .json file</span></span>
         <span data-icon="chevronRight" class="muted"></span>
       </button>
-      <p class="muted small center-text settings-foot">PassVolt v3.2 · Locks after 5 min idle</p>
+      <p class="muted small center-text settings-foot">PassVolt v3.3 · Locks after 5 min idle</p>
     </div>
   </div>
 
@@ -292,6 +292,19 @@
       <div class="sheet-body">
         <label class="field-label" for="f-name">Website name</label>
         <input class="field" id="f-name" placeholder="Google" maxlength="120">
+        <p class="field-label">Icon</p>
+        <div class="icon-row">
+          <span class="monogram big" id="f-icon-tile" aria-hidden="true"></span>
+          <div class="icon-actions">
+            <div class="icon-buttons">
+              <label class="pill" for="f-icon-file"><span data-icon="photo"></span><span id="f-icon-label">Upload photo</span></label>
+              <input type="file" id="f-icon-file" accept="image/*" hidden>
+              <button type="button" class="link-btn danger-link" id="f-icon-remove" hidden>Remove</button>
+            </div>
+            <p class="hint" id="f-icon-info"></p>
+          </div>
+        </div>
+        <p class="form-error" id="f-icon-error" role="alert"></p>
         <label class="field-label" for="f-url">Official URL</label>
         <input class="field" id="f-url" type="url" inputmode="url" placeholder="https://accounts.google.com" maxlength="500" spellcheck="false" autocapitalize="off">
         <p class="field-label">Accounts</p>

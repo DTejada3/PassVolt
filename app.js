@@ -1,4 +1,4 @@
-/* PassVolt Secure System (v3.2)
+/* PassVolt Secure System (v3.3)
  *
  * Everything sensitive happens in this file, on your device.
  *
@@ -13,7 +13,7 @@
 'use strict';
 
 // BUILD must match <meta name="pv-build"> in index.html and BUILD in sw.js.
-const BUILD = '3.2.0';
+const BUILD = '3.3.0';
 const HEAL_KEY = 'pv-heal';
 const API_TIMEOUT_MS = 30 * 1000;
 const API_TIMEOUT_LONG_MS = 60 * 1000; // batch import and the v1 upgrade
@@ -25,6 +25,9 @@ const CLIPBOARD_CLEAR_MS = 30 * 1000;
 const COPIED_FLASH_MS = 1500;
 const GEN_LENGTH = 20;
 const MAX_CT = 49000; // one Google Sheets cell
+const ICON_SIZE = 96;          // px, square
+const ICON_MAX_CHARS = 24000;  // data URL; a 96 px photo is usually 4,000-9,000
+const ICON_MAX_INPUT = 30 * 1024 * 1024;
 const DEVICE_STORE = 'pv-device';
 const BIO_DISMISSED = 'pv-bio-dismissed';
 const RECOVERY_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // no I, O, 0, 1
@@ -52,6 +55,7 @@ const state = {
   revealed: new Set(),   // "id:index"
   editingId: null,
   editAccounts: [],
+  editIcon: '',          // data URL of the site photo being edited, or ''
   notesOpen: new Set(),  // "id:index"
   openCards: new Set(),  // website cards expanded by the user (memory only)
   searchClosed: new Set(), // cards the user collapsed while a search is active
@@ -91,6 +95,7 @@ const ICONS = {
   edit: 'M4 20h4L19 9l-4-4L4 16zM13 7l4 4',
   fingerprint: 'M12 11v3a8 8 0 0 0 1 4M8 11a4 4 0 0 1 8 0v1.5M4.5 9A8 8 0 0 1 19 7.5M5 15a12 12 0 0 1-.5-3M16 15v1a12 12 0 0 1-1 4.5M9 21a14 14 0 0 1-1-5v-2M20 11.5a14 14 0 0 1-.4 4',
   menu: 'M4 6h16M4 12h16M4 18h16',
+  photo: 'M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4M15 9h.01',
   chevronDown: 'M6 9l6 6 6-6',
   unfold: 'M7 9l5-5 5 5M7 15l5 5 5-5',
   fold: 'M7 4l5 5 5-5M7 20l5-5 5 5',
@@ -319,7 +324,14 @@ function normalizeEntry(obj) {
   let accounts = Array.isArray(obj.accounts) ? obj.accounts : [{ label: '', username: obj.username, password: obj.password }];
   accounts = accounts.map((a) => normalizeAccount(a || {}));
   if (!accounts.length) accounts = [blankAccount()];
-  return { name: String(obj.name || ''), url: String(obj.url || ''), accounts };
+  const out = { name: String(obj.name || ''), url: String(obj.url || ''), accounts };
+  if (validIcon(obj.icon)) out.icon = obj.icon;
+  return out;
+}
+
+/** A site photo: a small square image stored as a data URL inside the encrypted login. */
+function validIcon(icon) {
+  return typeof icon === 'string' && icon.length <= ICON_MAX_CHARS && /^data:image\/(webp|jpeg|png);base64,[A-Za-z0-9+/=]+$/.test(icon);
 }
 
 async function decryptRow(row, key, version) {
@@ -429,6 +441,7 @@ function errorMessage(err) {
     case 'prf_unsupported': return "This phone or browser can't use fingerprint unlock for PassVolt.";
     case 'bio_cancelled': return 'Fingerprint check was cancelled.';
     case 'entry_too_large': return `${d.name || 'This login'} is too large to save. Shorten its notes or split its accounts across two logins.`;
+    case 'bad_photo': return "That photo couldn't be read. Try a JPG or PNG.";
     case 'bad_recovery': return "That recovery key doesn't match this vault. Check it and try again.";
     case 'timeout': return 'Apps Script took too long to answer. Check your connection and try again.';
     case 'bad_response': return 'The server sent an unexpected reply. Check that the Apps Script deployment is up to date and authorized.';
@@ -608,7 +621,7 @@ async function upgradeV1(keys) {
 function wipeSecrets() {
   if (state.dekRaw) state.dekRaw.fill(0);
   if (state.reset && state.reset.dekRaw) state.reset.dekRaw.fill(0);
-  Object.assign(state, { dekRaw: null, dek: null, authKey: null, deviceAuth: null, token: null, wkPass: null, editingId: null, editAccounts: [], reset: null, autoBio: false });
+  Object.assign(state, { dekRaw: null, dek: null, authKey: null, deviceAuth: null, token: null, wkPass: null, editingId: null, editAccounts: [], editIcon: '', reset: null, autoBio: false });
   state.rows.clear();
   state.entries.clear();
   state.revealed.clear();
@@ -1151,7 +1164,6 @@ function renderCard(id) {
   }
 
   const href = safeHref(e.url);
-  const initial = (e.name.trim()[0] || '?').toUpperCase();
   const urlEl = href
     ? h('a', { class: 'card-url', href, target: '_blank', rel: 'noopener noreferrer' }, h('span', { text: hostOf(e.url) }), icon('external'))
     : h('span', { class: 'card-url none' }, h('span', { text: 'No URL' }));
@@ -1161,7 +1173,7 @@ function renderCard(id) {
   const drawerId = 'drawer-' + id;
   // The whole header toggles the card; the name is the real button for keyboards and screen readers.
   const head = h('div', { class: 'card-head', dataset: { action: 'toggle-card', id } },
-    h('span', { class: 'monogram', text: initial, 'aria-hidden': 'true' }),
+    siteTile(e),
     h('div', { class: 'card-titles' },
       h('div', { class: 'card-name-row' },
         h('button', { type: 'button', class: 'card-name', text: e.name || 'Untitled', 'aria-expanded': String(open), 'aria-controls': drawerId, dataset: { action: 'toggle-card', id } }),
@@ -1173,6 +1185,13 @@ function renderCard(id) {
   const drawer = h('div', { class: 'drawer', id: drawerId, inert: !open },
     h('div', { class: 'drawer-inner' }, ...e.accounts.map((a, i) => renderAccount(id, a, i, n, false))));
   return h('article', { class: 'card' + (open ? ' open' : ''), dataset: { id } }, head, drawer);
+}
+
+/** The site's photo if it has one, otherwise its first letter. */
+function siteTile(e, extraClass) {
+  const cls = 'monogram' + (extraClass ? ' ' + extraClass : '');
+  if (e.icon) return h('span', { class: cls + ' has-photo', 'aria-hidden': 'true' }, h('img', { src: e.icon, alt: '' }));
+  return h('span', { class: cls, text: (e.name.trim()[0] || '?').toUpperCase(), 'aria-hidden': 'true' });
 }
 
 /* ---------- Collapsible cards ---------- */
@@ -1376,6 +1395,9 @@ function openEditor(id, prefill) {
   $('edit-title').textContent = e ? 'Edit login' : 'Add login';
   $('f-name').value = e ? e.name : (prefill && prefill.name) || '';
   $('f-url').value = e ? e.url : (prefill && prefill.url) || '';
+  state.editIcon = e && e.icon ? e.icon : '';
+  $('f-icon-error').textContent = '';
+  renderIconEditor();
   $('edit-delete').hidden = !e;
   $('edit-error').textContent = '';
   renderAccountEditors();
@@ -1404,6 +1426,8 @@ function closeEditor() {
   $('accounts').replaceChildren();
   state.editingId = null;
   state.editAccounts = [];
+  state.editIcon = '';
+  $('f-icon-tile').replaceChildren();
 }
 
 function renderAccountEditors() {
@@ -1558,6 +1582,7 @@ async function onSave(e) {
   const isNew = !state.editingId;
   const id = state.editingId || crypto.randomUUID();
   const entry = { name, url, accounts };
+  if (state.editIcon) entry.icon = state.editIcon;
   const btn = $('edit-save');
   setBusy(btn, true, 'Saving…');
   try {
@@ -1577,6 +1602,72 @@ async function onSave(e) {
   } finally {
     setBusy(btn, false);
   }
+}
+
+/* ---------- Site photo ---------- */
+
+function renderIconEditor() {
+  const tile = $('f-icon-tile');
+  const has = !!state.editIcon;
+  if (has) tile.replaceChildren(h('img', { src: state.editIcon, alt: '' }));
+  else tile.textContent = ($('f-name').value.trim()[0] || '?').toUpperCase();
+  tile.classList.toggle('has-photo', has);
+  $('f-icon-label').textContent = has ? 'Change photo' : 'Upload photo';
+  $('f-icon-remove').hidden = !has;
+  $('f-icon-info').textContent = has
+    ? `${ICON_SIZE} × ${ICON_SIZE} · ${Math.max(1, Math.round((state.editIcon.length * 3) / 4 / 1024))} KB, encrypted with this login`
+    : `Cropped square, ${ICON_SIZE} × ${ICON_SIZE}, encrypted with this login`;
+}
+
+/** Center-crops to a square and shrinks to ICON_SIZE on this device. Returns a data URL. */
+async function makeIcon(file) {
+  if (!file.type.startsWith('image/') || /svg/i.test(file.type) || file.size > ICON_MAX_INPUT) throw new AppError('bad_photo');
+  let bmp;
+  try {
+    bmp = await createImageBitmap(file);
+  } catch {
+    throw new AppError('bad_photo');
+  }
+  const side = Math.min(bmp.width, bmp.height);
+  if (!side) throw new AppError('bad_photo');
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = ICON_SIZE;
+  const ctx = canvas.getContext('2d');
+  const draw = () => {
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(bmp, (bmp.width - side) / 2, (bmp.height - side) / 2, side, side, 0, 0, ICON_SIZE, ICON_SIZE);
+  };
+  draw();
+  let url = canvas.toDataURL('image/webp', 0.85);
+  if (!url.startsWith('data:image/webp')) {
+    // No WebP encoder (older Safari): JPEG has no transparency, so give it a dark backdrop.
+    ctx.fillStyle = '#111827';
+    ctx.fillRect(0, 0, ICON_SIZE, ICON_SIZE);
+    draw();
+    url = canvas.toDataURL('image/jpeg', 0.85);
+  }
+  if (bmp.close) bmp.close();
+  if (!validIcon(url)) throw new AppError('bad_photo');
+  return url;
+}
+
+async function onIconFile() {
+  const input = $('f-icon-file');
+  const file = input.files && input.files[0];
+  input.value = '';
+  $('f-icon-error').textContent = '';
+  if (!file) return;
+  try {
+    state.editIcon = await makeIcon(file);
+    renderIconEditor();
+  } catch (ex) {
+    $('f-icon-error').textContent = errorMessage(ex);
+  }
+}
+
+function onIconRemove() {
+  state.editIcon = '';
+  renderIconEditor();
 }
 
 async function onDelete() {
@@ -2046,7 +2137,7 @@ function renderQuick() {
   }
   $('quick-list').replaceChildren(...ids.flatMap((id) => {
     const e = state.entries.get(id);
-    return [h('div', { class: 'quick-entry', text: e.name }), ...e.accounts.map((a, i) => renderAccount(id, a, i, e.accounts.length, true))];
+    return [h('div', { class: 'quick-entry' }, siteTile(e, 'small'), h('span', { text: e.name })), ...e.accounts.map((a, i) => renderAccount(id, a, i, e.accounts.length, true))];
   }));
 }
 
@@ -2375,6 +2466,9 @@ async function init() {
   on('accounts', 'input', onAccountsInput);
   on('accounts', 'click', onAccountsClick);
   on('add-account', 'click', onAddAccount);
+  on('f-icon-file', 'change', onIconFile);
+  on('f-icon-remove', 'click', onIconRemove);
+  on('f-name', 'input', () => { if (!state.editIcon) renderIconEditor(); });
 
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;

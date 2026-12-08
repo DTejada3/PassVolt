@@ -814,3 +814,19 @@ textarea.field { height: auto; min-height: 70px; padding: 10px 14px; resize: ver
 .drawer { display: grid; grid-template-rows: 0fr; transition: grid-template-rows 0.22s ease; }
 .card.open .drawer { grid-template-rows: 1fr; }
 .drawer-inner { overflow: hidden; min-height: 0; }
+
+/* ================================================================== */
+/* v3.3: site photo icons                                              */
+/* ================================================================== */
+
+.monogram.has-photo { padding: 0; overflow: hidden; background: var(--card); border-color: rgba(0, 240, 255, 0.35); }
+.monogram img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.monogram.big { width: 52px; height: 52px; border-radius: 13px; font-size: 22px; }
+.monogram.small { width: 24px; height: 24px; border-radius: 7px; font-size: 12px; }
+.quick-entry { display: flex; align-items: center; gap: 8px; }
+.icon-row { display: flex; align-items: center; gap: 14px; margin-bottom: 4px; }
+.icon-actions { min-width: 0; }
+.icon-buttons { display: flex; align-items: center; gap: 8px; }
+.icon-buttons .pill { cursor: pointer; }
+.icon-row .hint { margin: 6px 0 0; }
+.danger-link { color: var(--crimson); margin: 0; padding: 4px; }
