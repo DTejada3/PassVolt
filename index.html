@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="system">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src https://script.google.com https://script.googleusercontent.com; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'">
+  <meta name="referrer" content="no-referrer">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="theme-color" content="#0F1115">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="PassVolt">
+  <title>PassVolt Secure System</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="styles.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <!-- Loading -->
+  <main id="view-loading" class="center-view">
+    <img class="brand-logo" src="icons/icon.svg" alt="" width="64" height="64">
+    <p class="muted" id="loading-text">Connecting to your vault…</p>
+    <div id="loading-error" class="error-box" hidden>
+      <p id="loading-error-text"></p>
+      <button type="button" class="btn btn-secondary" id="retry-btn">Try again</button>
+    </div>
+  </main>
+
+  <!-- First-time setup -->
+  <main id="view-setup" class="center-view" hidden>
+    <img class="brand-logo" src="icons/icon.svg" alt="" width="64" height="64">
+    <h1 class="brand-name">PassVolt</h1>
+    <p class="muted brand-sub">Set up your vault</p>
+    <form id="setup-form" class="auth-form" novalidate autocomplete="off">
+      <label class="field-label" for="setup-code">Setup code</label>
+      <input class="field" id="setup-code" placeholder="ABCD-1234-EF56" autocapitalize="characters" spellcheck="false">
+      <p class="hint">Run <code>createSetupCode</code> in the Apps Script editor to get one.</p>
+      <label class="field-label" for="setup-pass">New master passphrase</label>
+      <input class="field" id="setup-pass" type="password" autocomplete="new-password" placeholder="At least 12 characters">
+      <label class="field-label" for="setup-pass2">Confirm passphrase</label>
+      <input class="field" id="setup-pass2" type="password" autocomplete="new-password">
+      <p class="warning">This passphrase can't be recovered. If you forget it, your saved logins can't be decrypted.</p>
+      <p class="form-error" id="setup-error" role="alert"></p>
+      <button type="submit" class="btn btn-primary btn-block" id="setup-btn">Create vault</button>
+    </form>
+  </main>
+
+  <!-- Unlock -->
+  <main id="view-lock" class="center-view" hidden>
+    <img class="brand-logo" src="icons/icon.svg" alt="" width="64" height="64">
+    <h1 class="brand-name">PassVolt</h1>
+    <p class="muted brand-sub">Secure System</p>
+    <form id="unlock-form" class="auth-form" novalidate>
+      <label class="field-label" for="unlock-pass">Master passphrase</label>
+      <input class="field" id="unlock-pass" type="password" autocomplete="current-password">
+      <p class="form-error" id="unlock-error" role="alert"></p>
+      <button type="submit" class="btn btn-primary btn-block" id="unlock-btn">Unlock vault</button>
+    </form>
+    <p class="muted small lock-note"><span data-icon="clock"></span> Locks after 5 min idle</p>
+  </main>
+
+  <!-- Vault list -->
+  <div id="view-vault" hidden>
+    <header class="top-bar">
+      <div class="top-row">
+        <h1 class="vault-title"><img src="icons/icon.svg" alt="" width="22" height="22"> Vault <span class="count" id="count">0</span></h1>
+        <div class="top-actions">
+          <button type="button" class="icon-btn" id="theme-btn" aria-label="Change theme"><span data-icon="contrast"></span></button>
+          <button type="button" class="icon-btn" id="export-btn" aria-label="Export encrypted backup"><span data-icon="download"></span></button>
+          <button type="button" class="icon-btn" id="lock-btn" aria-label="Lock vault"><span data-icon="lock"></span></button>
+        </div>
+      </div>
+      <label class="search">
+        <span data-icon="search"></span>
+        <input type="search" id="search" placeholder="Search name, URL, or username" autocomplete="off" spellcheck="false" aria-label="Search">
+      </label>
+    </header>
+    <main id="list" class="list" aria-live="polite"></main>
+    <button type="button" class="fab" id="add-btn" aria-label="Add login"><span data-icon="plus"></span></button>
+  </div>
+
+  <!-- Add / edit -->
+  <div id="view-edit" class="sheet" role="dialog" aria-modal="true" aria-labelledby="edit-title" hidden>
+    <form id="edit-form" novalidate autocomplete="off">
+      <header class="sheet-bar">
+        <button type="button" class="icon-btn" id="edit-cancel" aria-label="Close"><span data-icon="x"></span></button>
+        <h2 id="edit-title">Add login</h2>
+        <button type="submit" class="text-btn" id="edit-save">Save</button>
+      </header>
+      <div class="sheet-body">
+        <label class="field-label" for="f-name">Website name</label>
+        <input class="field" id="f-name" placeholder="GitHub" maxlength="120">
+        <label class="field-label" for="f-url">Official URL</label>
+        <input class="field" id="f-url" type="url" inputmode="url" placeholder="https://github.com" maxlength="500" spellcheck="false" autocapitalize="off">
+        <label class="field-label" for="f-user">Username or email</label>
+        <input class="field" id="f-user" placeholder="name@example.com" maxlength="300" spellcheck="false" autocapitalize="off">
+        <label class="field-label" for="f-pass">Password</label>
+        <div class="field field-with-btns">
+          <input id="f-pass" type="password" maxlength="500" spellcheck="false" autocapitalize="off" autocomplete="new-password">
+          <button type="button" class="icon-btn" id="f-pass-toggle" aria-label="Show password"><span data-icon="eye"></span></button>
+          <button type="button" class="icon-btn" id="f-pass-gen" aria-label="Generate password"><span data-icon="refresh"></span></button>
+        </div>
+        <div class="meter"><div class="meter-fill" id="meter-fill"></div></div>
+        <p class="hint" id="meter-text"></p>
+        <p class="form-error" id="edit-error" role="alert"></p>
+        <button type="button" class="danger-btn" id="edit-delete" hidden><span data-icon="trash"></span> Delete login</button>
+      </div>
+    </form>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+</body>
+</html>
