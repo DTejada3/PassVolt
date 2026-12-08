@@ -1,4 +1,4 @@
-/* PassVolt Secure System (v3)
+/* PassVolt Secure System (v3.1)
  *
  * Everything sensitive happens in this file, on your device.
  *
@@ -48,7 +48,8 @@ const state = {
   notesOpen: new Set(),  // "id:index"
   pendingSite: null,     // a site to show in quick access once unlocked
   importRows: [],
-  quickSite: null,      // site shown in the quick-access popup
+  quickSite: null,
+  autoBio: false,        // open the fingerprint prompt when the lock screen is ready      // site shown in the quick-access popup
   reset: null,           // { ticket, wkRecovery, dekRaw }
   bioSupported: false,
   lastActive: Date.now(),
@@ -80,6 +81,7 @@ const ICONS = {
   edit: 'M4 20h4L19 9l-4-4L4 16zM13 7l4 4',
   fingerprint: 'M12 11v3a8 8 0 0 0 1 4M8 11a4 4 0 0 1 8 0v1.5M4.5 9A8 8 0 0 1 19 7.5M5 15a12 12 0 0 1-.5-3M16 15v1a12 12 0 0 1-1 4.5M9 21a14 14 0 0 1-1-5v-2M20 11.5a14 14 0 0 1-.4 4',
   menu: 'M4 6h16M4 12h16M4 18h16',
+  doorExit: 'M13 4H5v16h8M10 12h11M18 9l3 3-3 3',
   notes: 'M5 3h11l3 3v15H5zM9 9h6M9 13h6M9 17h4',
   fileImport: 'M14 3v4h4M6 12V5a2 2 0 0 1 2-2h6l5 5v11a2 2 0 0 1-2 2h-6M2 17h8M7 14l3 3-3 3',
   fileSpreadsheet: 'M14 3v4h4M5 3h9l5 5v13H5zM8 11h8v6H8zM8 14h8M12 11v6',
@@ -325,6 +327,11 @@ async function decryptRow(row, key, version) {
 /* ================================================================== */
 
 async function api(action, payload = {}, allowRelogin = true) {
+  if (action === 'logout') return apiRaw(action, payload, allowRelogin);
+  return withBusy(API_LABELS[action] || 'Syncing…', () => apiRaw(action, payload, allowRelogin));
+}
+
+async function apiRaw(action, payload, allowRelogin) {
   const body = { action, ...payload };
   if (state.token && !('token' in payload)) body.token = state.token;
   let res;
@@ -443,14 +450,14 @@ function toast(msg) {
 async function boot() {
   showView('view-loading');
   $('loading-error').hidden = true;
-  $('loading-text').hidden = false;
+  $('loading-text').hidden = true;
   try {
     const s = await api('status', {}, false);
     if (s.configured) {
       state.salt = s.salt;
       state.iterations = s.iterations || KDF_ITERATIONS;
       state.vaultVersion = s.vaultVersion || 1;
-      showLock();
+      showLock(undefined, { auto: true });
     } else {
       showView('view-setup');
     }
@@ -461,13 +468,15 @@ async function boot() {
   }
 }
 
-function showLock(message) {
+function showLock(message, { auto = false } = {}) {
   showView('view-lock');
   $('unlock-error').textContent = message || '';
   $('bio-unlock-wrap').hidden = !(state.bioSupported && loadDevice());
   $('lock-site').hidden = !state.pendingSite;
   if (state.pendingSite) $('lock-site-text').textContent = 'Unlock to see logins for ' + state.pendingSite;
-  setTimeout(() => $('unlock-pass').focus(), 50);
+  state.autoBio = auto && !$('bio-unlock-wrap').hidden;
+  if (state.autoBio) setTimeout(tryAutoBiometric, 0);
+  else setTimeout(() => $('unlock-pass').focus(), 50);
 }
 
 /* ---------- Setup ---------- */
@@ -485,6 +494,7 @@ async function onSetup(e) {
 
   const btn = $('setup-btn');
   setBusy(btn, true, 'Creating vault…');
+  busyStart('Creating your vault…');
   try {
     const salt = b64uEncode(randomBytes(16));
     const keys = await deriveFromPassword(pass, salt, KDF_ITERATIONS);
@@ -502,6 +512,7 @@ async function onSetup(e) {
   } catch (ex) {
     err.textContent = errorMessage(ex);
   } finally {
+    busyEnd();
     setBusy(btn, false);
   }
 }
@@ -516,6 +527,7 @@ async function onUnlock(e) {
   if (!input.value) return void (err.textContent = 'Enter your master password.');
   const btn = $('unlock-btn');
   setBusy(btn, true, 'Unlocking…');
+  busyStart('Unlocking your vault…');
   try {
     const keys = await deriveFromPassword(input.value, state.salt, state.iterations);
     state.authKey = keys.authKey;
@@ -524,6 +536,7 @@ async function onUnlock(e) {
     input.value = '';
     if (state.vaultVersion < 2) {
       setBusy(btn, true, 'Upgrading vault…');
+      setLoaderLabel('Upgrading your vault…');
       const recovery = await upgradeV1(keys);
       showProtect({ recoveryKey: recovery, upgraded: true });
       return;
@@ -537,6 +550,7 @@ async function onUnlock(e) {
     err.textContent = errorMessage(ex);
     input.select();
   } finally {
+    busyEnd();
     setBusy(btn, false);
   }
 }
@@ -572,7 +586,7 @@ async function upgradeV1(keys) {
 function wipeSecrets() {
   if (state.dekRaw) state.dekRaw.fill(0);
   if (state.reset && state.reset.dekRaw) state.reset.dekRaw.fill(0);
-  Object.assign(state, { dekRaw: null, dek: null, authKey: null, deviceAuth: null, token: null, wkPass: null, editingId: null, editAccounts: [], reset: null });
+  Object.assign(state, { dekRaw: null, dek: null, authKey: null, deviceAuth: null, token: null, wkPass: null, editingId: null, editAccounts: [], reset: null, autoBio: false });
   state.rows.clear();
   state.entries.clear();
   state.revealed.clear();
@@ -581,7 +595,7 @@ function wipeSecrets() {
   state.quickSite = null;
 }
 
-function lockVault(reason) {
+function lockVault(reason, { auto = false } = {}) {
   const token = state.token;
   wipeSecrets();
   if (token) api('logout', { token }, false).catch(() => {});
@@ -592,7 +606,7 @@ function lockVault(reason) {
   $('recovery-key').textContent = '';
   $('import-list').replaceChildren();
   $('quick-list').replaceChildren();
-  showLock(reason);
+  showLock(reason, { auto });
 }
 
 function touch() {
@@ -600,7 +614,7 @@ function touch() {
 }
 
 function checkIdle() {
-  if (state.dek && Date.now() - state.lastActive > IDLE_LOCK_MS) lockVault('Locked after 5 minutes of inactivity.');
+  if (state.dek && Date.now() - state.lastActive > IDLE_LOCK_MS) lockVault('Locked after 5 minutes of inactivity.', { auto: true });
 }
 
 /* ================================================================== */
@@ -736,13 +750,17 @@ async function deviceUnwrap() {
   }
 }
 
-async function onBiometricUnlock() {
+async function onBiometricUnlock(opts) {
+  const auto = !!(opts && opts.auto);
   const btn = $('bio-unlock-btn');
   const err = $('unlock-error');
   err.textContent = '';
   btn.disabled = true;
+  let busy = false;
   try {
     const { device, dekRaw, deviceSecret } = await deviceUnwrap();
+    busy = true;
+    busyStart('Unlocking your vault…');
     state.deviceAuth = { deviceId: device.deviceId, deviceSecret };
     const res = await renewSession();
     state.vaultVersion = res.vaultVersion || 2;
@@ -755,8 +773,10 @@ async function onBiometricUnlock() {
       $('bio-unlock-wrap').hidden = true;
     }
     wipeSecrets();
-    err.textContent = errorMessage(ex);
+    if (!(auto && ex.code === 'bio_cancelled')) err.textContent = errorMessage(ex);
+    if (auto) setTimeout(() => $('unlock-pass').focus(), 50);
   } finally {
+    if (busy) busyEnd();
     btn.disabled = false;
   }
 }
@@ -979,6 +999,7 @@ async function onResetSave(e) {
 
   const btn = $('reset2-btn');
   setBusy(btn, true, 'Saving…');
+  busyStart('Saving your new password…');
   try {
     let dekRaw = state.reset.dekRaw;
     if (!dekRaw) {
@@ -1002,6 +1023,7 @@ async function onResetSave(e) {
   } catch (ex) {
     err.textContent = errorMessage(ex);
   } finally {
+    busyEnd();
     setBusy(btn, false);
   }
 }
@@ -1787,6 +1809,7 @@ async function onImport() {
 
   const btn = $('import-btn');
   setBusy(btn, true, 'Encrypting…');
+  busyStart(`Importing ${picked.length} ${picked.length === 1 ? 'login' : 'logins'}…`);
   const items = [...changed];
   let saved = 0;
   try {
@@ -1794,6 +1817,7 @@ async function onImport() {
       const chunk = items.slice(i, i + BATCH_SIZE);
       const rows = await Promise.all(chunk.map(async ([id, entry]) => ({ id, ...(await encryptEntry(id, entry)) })));
       btn.textContent = `Saving ${Math.min(i + BATCH_SIZE, items.length)} of ${items.length} sites…`;
+      if (items.length > BATCH_SIZE) setLoaderLabel(`Importing… ${Math.min(i + BATCH_SIZE, items.length)} of ${items.length} sites`);
       await api('saveBatch', { entries: rows });
       const updated = new Date().toISOString();
       chunk.forEach(([id, entry], j) => {
@@ -1803,10 +1827,12 @@ async function onImport() {
       saved += chunk.reduce((n, [id]) => n + picked.filter((r) => byKey.get(r.key) === id).length, 0);
     }
   } catch (ex) {
+    busyEnd();
     setBusy(btn, false);
     err.textContent = (saved ? `${saved} logins were imported, then it stopped. ` : '') + errorMessage(ex);
     return;
   }
+  busyEnd();
   setBusy(btn, false);
   state.importRows = [];
   $('import-list').replaceChildren();
@@ -1927,6 +1953,170 @@ function onQuickListClick(e) {
 }
 
 /* ================================================================== */
+/* Loading overlay (puzzle tiles)                                      */
+/* ================================================================== */
+
+const LOADER_DELAY_MS = 250; // quicker work never shows the overlay
+const LOADER_MIN_MS = 600;   // once shown, stay long enough for the tiles to snap
+const API_LABELS = {
+  status: 'Connecting…',
+  setup: 'Creating your vault…',
+  login: 'Unlocking your vault…',
+  deviceLogin: 'Unlocking your vault…',
+  list: 'Loading your logins…',
+  save: 'Saving…',
+  saveBatch: 'Importing…',
+  delete: 'Deleting…',
+  migrate: 'Upgrading your vault…',
+  deviceAdd: 'Turning on fingerprint unlock…',
+  deviceRemove: 'Turning off fingerprint unlock…',
+  resetRequest: 'Sending your code…',
+  resetVerify: 'Checking your code…',
+  resetComplete: 'Saving your new password…',
+};
+const loader = { depth: 0, showTimer: null, hideTimer: null, shownAt: 0 };
+
+/** Nested calls share one overlay; the outermost label wins unless setLoaderLabel changes it. */
+function busyStart(label) {
+  const el = $('loader');
+  if (loader.depth++ === 0) {
+    clearTimeout(loader.hideTimer);
+    $('loader-text').textContent = label || 'Loading…';
+    if (el.hidden) {
+      if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur();
+      el.hidden = false; // blocks input right away, still invisible
+      loader.showTimer = setTimeout(() => {
+        el.classList.add('show');
+        loader.shownAt = Date.now();
+      }, LOADER_DELAY_MS);
+    }
+  }
+}
+
+function busyEnd() {
+  if (loader.depth === 0 || --loader.depth > 0) return;
+  const el = $('loader');
+  clearTimeout(loader.showTimer);
+  const finish = () => {
+    if (loader.depth > 0) return;
+    el.classList.remove('show');
+    el.hidden = true;
+    tryAutoBiometric(); // it waits while the overlay is up
+  };
+  if (el.classList.contains('show')) {
+    loader.hideTimer = setTimeout(finish, Math.max(0, LOADER_MIN_MS - (Date.now() - loader.shownAt)));
+  } else finish();
+}
+
+function setLoaderLabel(label) {
+  if (loader.depth) $('loader-text').textContent = label;
+}
+
+async function withBusy(label, fn) {
+  busyStart(label);
+  try {
+    return await fn();
+  } finally {
+    busyEnd();
+  }
+}
+
+function loaderBlocking() {
+  return !$('loader').hidden;
+}
+
+/* ================================================================== */
+/* Back button: one guard history entry, Back acts on what's open      */
+/* ================================================================== */
+
+const nav = { exiting: false, exitTimer: null };
+
+function onGuard() {
+  return !!(history.state && history.state.pv);
+}
+
+/** Adds the guard entry. Only after a tap or key press: Chrome skips entries added without one. */
+function armBack() {
+  if (!onGuard() && !nav.exiting) history.pushState({ pv: 1 }, '');
+}
+
+function isOpen(id) {
+  return !$(id).hidden;
+}
+
+/** Does what Back means right now. Returns false at the root view. */
+function handleBack() {
+  if (loaderBlocking()) return true;
+  if (isOpen('exit-modal')) return void closeExitModal(), true;
+  if (isOpen('view-edit')) return void closeEditor(), true;
+  if (isOpen('quick')) return void closeQuick(), true;
+  if (isOpen('view-import') || isOpen('view-quickset')) return void openSettings(), true;
+  if (isOpen('view-settings')) return void showVault(), true;
+  if (isOpen('view-reset1') || isOpen('view-reset2')) return void onResetBack(), true;
+  return false;
+}
+
+function onPopState() {
+  if (nav.exiting) {
+    history.back(); // keep going until we leave PassVolt
+    return;
+  }
+  if (handleBack()) {
+    armBack();
+    return;
+  }
+  // Root view: we're now on the base entry. Ask first; Cancel puts the guard back.
+  openExitModal();
+}
+
+function openExitModal() {
+  $('exit-desc').textContent = state.dek
+    ? "Your vault locks and its keys are cleared from this phone's memory."
+    : 'Your vault stays locked.';
+  $('exit-modal').hidden = false;
+  setTimeout(() => $('exit-cancel').focus(), 50);
+}
+
+function closeExitModal() {
+  $('exit-modal').hidden = true;
+}
+
+function onExitCancel() {
+  closeExitModal();
+  armBack();
+}
+
+function onExitConfirm() {
+  closeExitModal();
+  if (state.dek) lockVault();
+  else wipeSecrets();
+  nav.exiting = true;
+  history.back();
+  // A page can't close an installed app itself. If nothing was behind PassVolt, we're still here:
+  // the guard is gone, so the next Back closes it.
+  clearTimeout(nav.exitTimer);
+  nav.exitTimer = setTimeout(() => {
+    nav.exiting = false;
+    toast('Vault locked. Press Back again to close PassVolt.');
+  }, 700);
+}
+
+/* ================================================================== */
+/* Automatic fingerprint prompt                                        */
+/* ================================================================== */
+
+/** Opens the fingerprint prompt once per lock screen, when the app is in front. */
+function tryAutoBiometric() {
+  if (!state.autoBio) return;
+  if (!isOpen('view-lock') || $('bio-unlock-wrap').hidden || state.dek) return void (state.autoBio = false);
+  if (document.visibilityState !== 'visible' || !document.hasFocus() || loaderBlocking()) return; // retried on focus
+  state.autoBio = false;
+  setTimeout(() => {
+    if (isOpen('view-lock') && !state.dek && !$('bio-unlock-btn').disabled) onBiometricUnlock({ auto: true });
+  }, 300);
+}
+
+/* ================================================================== */
 /* Wire up                                                             */
 /* ================================================================== */
 
@@ -1941,7 +2131,7 @@ async function init() {
   $('retry-btn').addEventListener('click', boot);
   $('setup-form').addEventListener('submit', onSetup);
   $('unlock-form').addEventListener('submit', onUnlock);
-  $('bio-unlock-btn').addEventListener('click', onBiometricUnlock);
+  $('bio-unlock-btn').addEventListener('click', () => onBiometricUnlock());
   $('forgot-btn').addEventListener('click', startReset);
   $('reset1-form').addEventListener('submit', onVerifyCode);
   $('otp').addEventListener('input', onOtpInput);
@@ -1982,6 +2172,15 @@ async function init() {
     if (e.target === e.currentTarget) closeQuick();
   });
   addEventListener('hashchange', onIncomingSite);
+  addEventListener('popstate', onPopState);
+  for (const ev of ['pointerdown', 'keydown']) addEventListener(ev, armBack, { capture: true, passive: true });
+  $('exit-cancel').addEventListener('click', onExitCancel);
+  $('exit-confirm').addEventListener('click', onExitConfirm);
+  addEventListener('focus', tryAutoBiometric);
+  // While the overlay is up, keys can't reach the page behind it.
+  addEventListener('keydown', (e) => {
+    if (loaderBlocking()) { e.preventDefault(); e.stopPropagation(); }
+  }, true);
   $('add-btn').addEventListener('click', () => openEditor(null));
   $('search').addEventListener('input', renderList);
   $('list').addEventListener('click', onListClick);
@@ -1994,7 +2193,8 @@ async function init() {
 
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
-    if (!$('view-edit').hidden) closeEditor();
+    if (!$('exit-modal').hidden) onExitCancel();
+    else if (!$('view-edit').hidden) closeEditor();
     else if (!$('quick').hidden) closeQuick();
   });
   for (const ev of ['pointerdown', 'keydown', 'input', 'scroll', 'touchstart']) {
@@ -2002,7 +2202,10 @@ async function init() {
   }
   setInterval(checkIdle, 15000);
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') checkIdle();
+    if (document.visibilityState === 'visible') {
+      checkIdle();
+      tryAutoBiometric();
+    }
   });
 
   if ('serviceWorker' in navigator && location.protocol === 'https:') {

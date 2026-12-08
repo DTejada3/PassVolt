@@ -666,3 +666,103 @@ textarea.field { height: auto; min-height: 70px; padding: 10px 14px; resize: ver
 .quick-empty { color: var(--mu); margin: 8px 0; }
 .quick-actions { display: flex; gap: 10px; margin-top: 16px; }
 .quick-actions .btn { flex: 1; }
+
+/* ================================================================== */
+/* v3.1: puzzle loading overlay, exit confirmation                     */
+/* ================================================================== */
+
+/* The overlay blocks input from the first moment; it only becomes visible after a short delay
+   (.show) so quick requests don't flash. */
+.loader {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  pointer-events: all;
+  touch-action: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  background: rgba(9, 13, 22, 0);
+  transition: background 0.2s;
+}
+.loader[hidden] { display: none; }
+.loader > * { opacity: 0; transition: opacity 0.2s; }
+.loader.show { background: rgba(9, 13, 22, 0.82); }
+.loader.show > * { opacity: 1; }
+.puzzle { width: 132px; height: 132px; overflow: visible; margin-bottom: 8px; }
+.loader-text { margin: 0; color: var(--cyan); font-weight: 600; font-size: 16px; }
+.loader-sub { margin: 0; color: var(--mu); font-size: 12px; }
+
+.pz { transform-box: view-box; transform-origin: 256px 256px; animation: pz-snap 2.4s infinite; }
+.pz-edge { fill: none; stroke: var(--cyan); stroke-width: 7; animation: pz-edge 2.4s infinite; }
+.pz1 { --dx: -70px; --dy: -60px; --r: -12deg; }
+.pz2 { --dx: 75px; --dy: -55px; --r: 10deg; }
+.pz3 { --dx: -65px; --dy: 70px; --r: 9deg; }
+.pz4 { --dx: 70px; --dy: 65px; --r: -10deg; }
+.pz2, .pz2 .pz-edge { animation-delay: 0.06s; }
+.pz3, .pz3 .pz-edge { animation-delay: 0.12s; }
+.pz4, .pz4 .pz-edge { animation-delay: 0.18s; }
+.pz-ring { fill: none; stroke: var(--cyan); stroke-width: 8; opacity: 0; transform-box: view-box; transform-origin: 256px 256px; animation: pz-ring 2.4s infinite; }
+
+@keyframes pz-snap {
+  0%, 10% { transform: translate(var(--dx), var(--dy)) rotate(var(--r)); opacity: 0.45; animation-timing-function: cubic-bezier(0.3, 1.5, 0.5, 1); }
+  44%, 74% { transform: none; opacity: 1; animation-timing-function: ease-in; }
+  100% { transform: translate(var(--dx), var(--dy)) rotate(var(--r)); opacity: 0.45; }
+}
+@keyframes pz-edge {
+  0%, 30% { opacity: 1; }
+  44%, 74% { opacity: 0; }
+  92%, 100% { opacity: 1; }
+}
+@keyframes pz-ring {
+  0%, 42% { opacity: 0; transform: scale(0.9); }
+  50% { opacity: 0.9; transform: scale(1.04); }
+  70%, 100% { opacity: 0; transform: scale(1.12); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pz { animation: none; }
+  .pz-edge { animation: none; opacity: 0; }
+  .pz-ring { animation: pz-pulse 1.6s ease-in-out infinite; }
+  @keyframes pz-pulse { 0%, 100% { opacity: 0.15; } 50% { opacity: 0.7; } }
+}
+
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  background: rgba(9, 13, 22, 0.8);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+.modal-backdrop[hidden] { display: none; }
+.modal-card {
+  width: 100%;
+  max-width: 340px;
+  background: var(--card);
+  border: 1px solid rgba(0, 240, 255, 0.35);
+  border-radius: 16px;
+  padding: 22px 18px 18px;
+  text-align: center;
+  box-shadow: 0 0 24px rgba(0, 240, 255, 0.12);
+}
+.modal-card h2 { font-size: 18px; margin: 0 0 6px; }
+.modal-card p { margin: 0 0 18px; line-height: 1.5; }
+.modal-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  background: rgba(0, 240, 255, 0.1);
+  color: var(--cyan);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 10px;
+}
+.modal-icon .icon { width: 22px; height: 22px; }
+.modal-actions { display: flex; gap: 10px; }
+.modal-actions .btn { flex: 1; }

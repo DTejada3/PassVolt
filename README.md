@@ -54,6 +54,12 @@ If the vault is locked, PassVolt asks you to unlock first, then shows the matchi
 
 Web apps can't watch which app or tab you open, so automatic detection would need a separate native Android app using the Autofill service. That isn't part of PassVolt.
 
+## Loading, fingerprint prompt and Back button
+
+- **Loading overlay:** while PassVolt talks to Apps Script or stretches your password into keys, the lock icon splits into four puzzle tiles that snap back together until it's done. Taps and keys are paused meanwhile. The overlay only appears for work taking longer than 250 ms, and stays at least 600 ms once shown. With "reduce motion" on, the tiles stay put and pulse.
+- **Fingerprint prompt opens by itself** when the lock screen appears on a phone with fingerprint unlock turned on: on app start and after an idle lock, but not right after you tap the lock button. It opens once per lock screen; if you cancel it, use **Unlock with fingerprint or face**. Some browsers (Safari on iPhone) only allow the prompt after a tap, so there the button is the way in.
+- **Back button:** closes the editor or quick-access popup, goes from Import or Quick access to Settings, from Settings to the vault, and from the reset steps to the lock screen. At the vault or lock screen it asks **Exit PassVolt?** Exit locks the vault and leaves. A page can't close an installed app by itself, so if nothing was open before PassVolt, it locks and the next Back closes it. The guard starts after your first tap, because Chrome ignores history entries a page adds before you interact with it.
+
 ## First-time setup
 
 1. Push the back end and deploy it (see below).
