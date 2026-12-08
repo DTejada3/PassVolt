@@ -3,7 +3,7 @@
  * Vault data never goes through here: calls to Apps Script are on another
  * origin and are left alone, so nothing secret is ever cached.
  */
-const CACHE = 'passvolt-shell-v3-1';
+const CACHE = 'passvolt-shell-v3-2';
 const SHELL = [
   './',
   'index.html',
@@ -18,7 +18,7 @@ const SHELL = [
 ];
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  event.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL.map((u) => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', (event) => {
@@ -30,11 +30,13 @@ self.addEventListener('activate', (event) => {
 });
 
 // Network first, so a new deployment shows up right away; the cache is the offline fallback.
+// cache: 'no-cache' makes the browser check with GitHub Pages (a cheap 304 when nothing changed)
+// instead of reusing its own copy for up to 10 minutes.
 self.addEventListener('fetch', (event) => {
   const req = event.request;
   if (req.method !== 'GET' || new URL(req.url).origin !== self.location.origin) return;
   event.respondWith(
-    fetch(req)
+    fetch(req, { cache: 'no-cache' })
       .then((res) => {
         if (res.ok) {
           const copy = res.clone();
