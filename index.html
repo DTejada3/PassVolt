@@ -15,9 +15,9 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
-  <meta name="pv-build" content="3.1.1">
-  <link rel="stylesheet" href="styles.css?v=3.1.1">
-  <script src="app.js?v=3.1.1" defer></script>
+  <meta name="pv-build" content="3.2.0">
+  <link rel="stylesheet" href="styles.css?v=3.2.0">
+  <script src="app.js?v=3.2.0" defer></script>
 </head>
 <body>
   <!-- Loading -->
@@ -160,10 +160,13 @@
           <button type="button" class="icon-btn ghost" id="lock-btn" aria-label="Lock vault"><span data-icon="lock"></span></button>
         </div>
       </div>
-      <label class="search">
-        <span data-icon="search"></span>
-        <input type="search" id="search" placeholder="Search sites or usernames" autocomplete="off" spellcheck="false" aria-label="Search">
-      </label>
+      <div class="search-row">
+        <label class="search">
+          <span data-icon="search"></span>
+          <input type="search" id="search" placeholder="Search sites or usernames" autocomplete="off" spellcheck="false" aria-label="Search">
+        </label>
+        <button type="button" class="expand-all" id="expand-all" aria-pressed="false" hidden><span data-icon="unfold"></span><span>Expand all</span></button>
+      </div>
     </header>
     <main id="list" class="list" aria-live="polite"></main>
     <button type="button" class="fab" id="add-btn" aria-label="Add login"><span data-icon="plus"></span></button>
@@ -216,7 +219,7 @@
         <span class="menu-text"><span>Export encrypted backup</span><span class="muted small">Download a .json file</span></span>
         <span data-icon="chevronRight" class="muted"></span>
       </button>
-      <p class="muted small center-text settings-foot">PassVolt v3.1 · Locks after 5 min idle</p>
+      <p class="muted small center-text settings-foot">PassVolt v3.2 · Locks after 5 min idle</p>
     </div>
   </div>
 

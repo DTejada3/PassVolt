@@ -34,6 +34,10 @@ The email code alone can't open the vault. Without the recovery key or an enroll
 - Every account can carry private **notes** (security questions, PIN hints, backup codes). Notes are hidden until you tap **Show notes**, and are encrypted like everything else.
 - Password logins show **Password updated: [date]**. The date changes only when the password itself changes.
 
+## Collapsible website cards
+
+Each website starts collapsed: monogram, name, domain link, an "N accounts" badge when there's more than one, and a chevron. Tap the header to open its accounts, copy buttons, notes and dates; tap again to close it, which also hides any password you revealed. **Expand all / Collapse all** sits next to the search bar. While you search, matching sites open automatically, and clearing the search puts them back. Which cards are open is kept in memory only and resets when the vault locks.
+
 ## Import from Google Passwords
 
 1. In Google Password Manager, open **Settings → Export passwords**. You get a `.csv` file with `name,url,username,password,note` columns.

@@ -1,4 +1,4 @@
-/* PassVolt Secure System (v3.1.1)
+/* PassVolt Secure System (v3.2)
  *
  * Everything sensitive happens in this file, on your device.
  *
@@ -13,7 +13,7 @@
 'use strict';
 
 // BUILD must match <meta name="pv-build"> in index.html and BUILD in sw.js.
-const BUILD = '3.1.1';
+const BUILD = '3.2.0';
 const HEAL_KEY = 'pv-heal';
 const API_TIMEOUT_MS = 30 * 1000;
 const API_TIMEOUT_LONG_MS = 60 * 1000; // batch import and the v1 upgrade
@@ -53,6 +53,9 @@ const state = {
   editingId: null,
   editAccounts: [],
   notesOpen: new Set(),  // "id:index"
+  openCards: new Set(),  // website cards expanded by the user (memory only)
+  searchClosed: new Set(), // cards the user collapsed while a search is active
+  visibleIds: [],
   pendingSite: null,     // a site to show in quick access once unlocked
   importRows: [],
   quickSite: null,
@@ -88,6 +91,9 @@ const ICONS = {
   edit: 'M4 20h4L19 9l-4-4L4 16zM13 7l4 4',
   fingerprint: 'M12 11v3a8 8 0 0 0 1 4M8 11a4 4 0 0 1 8 0v1.5M4.5 9A8 8 0 0 1 19 7.5M5 15a12 12 0 0 1-.5-3M16 15v1a12 12 0 0 1-1 4.5M9 21a14 14 0 0 1-1-5v-2M20 11.5a14 14 0 0 1-.4 4',
   menu: 'M4 6h16M4 12h16M4 18h16',
+  chevronDown: 'M6 9l6 6 6-6',
+  unfold: 'M7 9l5-5 5 5M7 15l5 5 5-5',
+  fold: 'M7 4l5 5 5-5M7 20l5-5 5 5',
   doorExit: 'M13 4H5v16h8M10 12h11M18 9l3 3-3 3',
   notes: 'M5 3h11l3 3v15H5zM9 9h6M9 13h6M9 17h4',
   fileImport: 'M14 3v4h4M6 12V5a2 2 0 0 1 2-2h6l5 5v11a2 2 0 0 1-2 2h-6M2 17h8M7 14l3 3-3 3',
@@ -607,6 +613,8 @@ function wipeSecrets() {
   state.entries.clear();
   state.revealed.clear();
   state.notesOpen.clear();
+  state.openCards.clear();
+  state.searchClosed.clear();
   state.importRows = [];
   state.quickSite = null;
 }
@@ -1115,6 +1123,8 @@ function renderList() {
   });
   $('count').textContent = String(state.entries.size);
 
+  state.visibleIds = [];
+  syncExpandAll();
   if (!state.entries.size) {
     list.replaceChildren(
       h('div', { class: 'empty-state' },
@@ -1128,6 +1138,8 @@ function renderList() {
     return;
   }
   list.replaceChildren(...ids.map(renderCard));
+  state.visibleIds = ids;
+  syncExpandAll();
 }
 
 function renderCard(id) {
@@ -1144,15 +1156,98 @@ function renderCard(id) {
     ? h('a', { class: 'card-url', href, target: '_blank', rel: 'noopener noreferrer' }, h('span', { text: hostOf(e.url) }), icon('external'))
     : h('span', { class: 'card-url none' }, h('span', { text: 'No URL' }));
 
-  const head = h('div', { class: 'card-head' },
+  const open = cardOpen(id);
+  const n = e.accounts.length;
+  const drawerId = 'drawer-' + id;
+  // The whole header toggles the card; the name is the real button for keyboards and screen readers.
+  const head = h('div', { class: 'card-head', dataset: { action: 'toggle-card', id } },
     h('span', { class: 'monogram', text: initial, 'aria-hidden': 'true' }),
     h('div', { class: 'card-titles' },
-      h('button', { type: 'button', class: 'card-name', text: e.name || 'Untitled', dataset: { action: 'edit', id } }),
+      h('div', { class: 'card-name-row' },
+        h('button', { type: 'button', class: 'card-name', text: e.name || 'Untitled', 'aria-expanded': String(open), 'aria-controls': drawerId, dataset: { action: 'toggle-card', id } }),
+        n > 1 ? h('span', { class: 'count-badge', text: `${n} accounts` }) : null),
       urlEl),
-    h('button', { type: 'button', class: 'icon-btn card-edit', 'aria-label': `Edit ${e.name}`, dataset: { action: 'edit', id } }, icon('edit')));
+    h('button', { type: 'button', class: 'icon-btn card-edit', 'aria-label': `Edit ${e.name}`, dataset: { action: 'edit', id } }, icon('edit')),
+    h('span', { class: 'chev', 'aria-hidden': 'true' }, icon('chevronDown')));
 
-  const accounts = e.accounts.map((a, i) => renderAccount(id, a, i, e.accounts.length, false));
-  return h('article', { class: 'card' }, head, ...accounts);
+  const drawer = h('div', { class: 'drawer', id: drawerId, inert: !open },
+    h('div', { class: 'drawer-inner' }, ...e.accounts.map((a, i) => renderAccount(id, a, i, n, false))));
+  return h('article', { class: 'card' + (open ? ' open' : ''), dataset: { id } }, head, drawer);
+}
+
+/* ---------- Collapsible cards ---------- */
+
+function searching() {
+  return !!$('search').value.trim();
+}
+
+/** While searching, matches start open; otherwise only the cards you opened. */
+function cardOpen(id) {
+  return searching() ? !state.searchClosed.has(id) : state.openCards.has(id);
+}
+
+function setCardOpen(id, open) {
+  if (searching()) open ? state.searchClosed.delete(id) : state.searchClosed.add(id);
+  else open ? state.openCards.add(id) : state.openCards.delete(id);
+}
+
+/** Collapsing re-hides that card's passwords and notes. */
+function forgetShown(id) {
+  for (const set of [state.revealed, state.notesOpen]) {
+    for (const k of [...set]) if (k.startsWith(id + ':')) set.delete(k);
+  }
+}
+
+function findCard(id) {
+  return $('list').querySelector(`.card[data-id="${CSS.escape(id)}"]`);
+}
+
+function toggleCard(id) {
+  const card = findCard(id);
+  if (!card) return;
+  const open = !card.classList.contains('open');
+  setCardOpen(id, open);
+  card.classList.toggle('open', open);
+  card.querySelector('.card-name').setAttribute('aria-expanded', String(open));
+  card.querySelector('.drawer').inert = !open;
+  if (!open) {
+    forgetShown(id);
+    // Re-mask once the drawer has closed.
+    setTimeout(() => {
+      const now = findCard(id);
+      if (now && !now.classList.contains('open')) now.replaceWith(renderCard(id));
+    }, 250);
+  }
+  syncExpandAll();
+}
+
+function allVisibleOpen() {
+  const ids = state.visibleIds.filter((id) => state.entries.get(id));
+  return ids.length > 0 && ids.every(cardOpen);
+}
+
+function syncExpandAll() {
+  const btn = $('expand-all');
+  if (!btn) return;
+  btn.hidden = !state.visibleIds.some((id) => state.entries.get(id));
+  const all = allVisibleOpen();
+  btn.replaceChildren(icon(all ? 'fold' : 'unfold'), h('span', { text: all ? 'Collapse all' : 'Expand all' }));
+  btn.setAttribute('aria-pressed', String(all));
+}
+
+function onExpandAll() {
+  const open = !allVisibleOpen();
+  for (const id of state.visibleIds) {
+    if (!state.entries.get(id)) continue;
+    setCardOpen(id, open);
+    if (!open) forgetShown(id);
+  }
+  renderList();
+}
+
+function onSearchInput() {
+  state.searchClosed.clear();
+  renderList();
 }
 
 /** One account row group. compact = quick-access popup (no notes or dates). */
@@ -1218,6 +1313,7 @@ function flashCopied(btn) {
 }
 
 async function onListClick(e) {
+  if (e.target.closest('a')) return; // the site link opens the website, it doesn't toggle
   const btn = e.target.closest('[data-action]');
   if (!btn) return;
   const { action, id } = btn.dataset;
@@ -1225,7 +1321,8 @@ async function onListClick(e) {
   const entry = state.entries.get(id);
   const acc = entry && entry.accounts[idx];
   const key = `${id}:${idx}`;
-  if (action === 'edit') openEditor(id);
+  if (action === 'toggle-card') toggleCard(id);
+  else if (action === 'edit') openEditor(id);
   else if (action === 'reveal') {
     state.revealed.has(key) ? state.revealed.delete(key) : state.revealed.add(key);
     rerenderAfterToggle();
@@ -1458,6 +1555,7 @@ async function onSave(e) {
     passwordUpdatedAt: a.type === 'password' ? (a.password !== a._origPassword ? now : a._origUpdatedAt) : '',
   }));
 
+  const isNew = !state.editingId;
   const id = state.editingId || crypto.randomUUID();
   const entry = { name, url, accounts };
   const btn = $('edit-save');
@@ -1467,6 +1565,7 @@ async function onSave(e) {
     const res = await api('save', { id, iv, ct });
     state.rows.set(id, { id, iv, ct, updated: res.updated });
     state.entries.set(id, entry);
+    if (isNew) setCardOpen(id, true);
     for (const set of [state.revealed, state.notesOpen]) {
       for (const k of [...set]) if (k.startsWith(id + ':')) set.delete(k);
     }
@@ -2267,7 +2366,8 @@ async function init() {
     if (loaderBlocking()) { e.preventDefault(); e.stopPropagation(); }
   }, true);
   on('add-btn', 'click', () => openEditor(null));
-  on('search', 'input', renderList);
+  on('search', 'input', onSearchInput);
+  on('expand-all', 'click', onExpandAll);
   on('list', 'click', onListClick);
   on('edit-form', 'submit', onSave);
   on('edit-cancel', 'click', closeEditor);
