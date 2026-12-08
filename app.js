@@ -13,7 +13,7 @@
 'use strict';
 
 // BUILD must match <meta name="pv-build"> in index.html and BUILD in sw.js.
-const BUILD = '3.4.0';
+const BUILD = '3.5.0';
 const HEAL_KEY = 'pv-heal';
 const API_TIMEOUT_MS = 30 * 1000;
 const API_TIMEOUT_LONG_MS = 60 * 1000; // batch import and the v1 upgrade
@@ -32,6 +32,10 @@ const DEVICE_STORE = 'pv-device';
 const BIO_DISMISSED = 'pv-bio-dismissed';
 const HIDDEN_STORE = 'pv-hidden'; // { ids: { id: hiddenAt }, pending: { id: true } } — ids are random, not site names
 const HIDDEN_SYNC_DELAY_MS = 800;
+const PRESETS_ID = 'pv-presets';  // one encrypted row holds every reusable password
+const PRESET_MAX = 50;
+const PRESET_LABEL_MAX = 40;
+const PRESET_PASS_MAX = 500;
 const RECOVERY_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // no I, O, 0, 1
 const RECOVERY_LENGTH = 24; // 24 x 5 bits = 120 bits
 
@@ -63,6 +67,9 @@ const state = {
   searchOpen: new Set(),   // cards the user opened while a search is active
   showHidden: false,       // "Show all": include hidden tiles in the list
   editSnapshot: '',        // editor contents when it opened, to spot unsaved edits
+  presets: [],             // reusable passwords: [{ id, label, password, updatedAt }]
+  presetsError: false,     // the presets row exists but couldn't be decrypted
+  presetEdit: null,        // the preset form in Settings: { id, label, password, origLabel, origPassword }
   visibleIds: [],
   pendingSite: null,     // a site to show in quick access once unlocked
   importRows: [],
@@ -97,6 +104,7 @@ const ICONS = {
   arrowLeft: 'M19 12H5M11 6l-6 6 6 6',
   circleCheck: 'M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18zM8 12l3 3 5-6',
   edit: 'M4 20h4L19 9l-4-4L4 16zM13 7l4 4',
+  key: 'M8 11a4 4 0 1 0 0 8a4 4 0 1 0 0-8zM10.8 12.2L20 3M16 7l2.5 2.5M13.5 9.5L16 12',
   fingerprint: 'M12 11v3a8 8 0 0 0 1 4M8 11a4 4 0 0 1 8 0v1.5M4.5 9A8 8 0 0 1 19 7.5M5 15a12 12 0 0 1-.5-3M16 15v1a12 12 0 0 1-1 4.5M9 21a14 14 0 0 1-1-5v-2M20 11.5a14 14 0 0 1-.4 4',
   menu: 'M4 6h16M4 12h16M4 18h16',
   fileAlert: 'M14 3v4h4M5 3h9l5 5v13H5zM12 11v4M12 18h.01',
@@ -637,6 +645,9 @@ function wipeSecrets() {
   state.searchOpen.clear();
   state.showHidden = false;
   state.editSnapshot = '';
+  state.presets = [];
+  state.presetsError = false;
+  state.presetEdit = null;
   clearTimeout(hiddenSync.timer);
   state.importRows = [];
   state.quickSite = null;
@@ -654,6 +665,7 @@ function lockVault(reason, { auto = false } = {}) {
   $('recovery-key').textContent = '';
   $('import-list').replaceChildren();
   $('quick-list').replaceChildren();
+  $('preset-list').replaceChildren();
   $('discard-modal').hidden = true;
   discard.onDiscard = null;
   showLock(reason, { auto });
@@ -1093,8 +1105,15 @@ async function loadVault() {
   state.rows.clear();
   state.entries.clear();
   for (const row of res.entries) state.rows.set(row.id, row);
-  const decrypted = await Promise.all(res.entries.map((r) => decryptRow(r, state.dek, 2)));
-  res.entries.forEach((row, i) => state.entries.set(row.id, decrypted[i]));
+  const presetRow = res.entries.find((r) => r.id === PRESETS_ID);
+  const sites = res.entries.filter((r) => r.id !== PRESETS_ID);
+  const [decrypted, presets] = await Promise.all([
+    Promise.all(sites.map((r) => decryptRow(r, state.dek, 2))),
+    presetRow ? decryptPresets(presetRow) : [],
+  ]);
+  sites.forEach((row, i) => state.entries.set(row.id, decrypted[i]));
+  state.presetsError = presets === null;
+  state.presets = presets || [];
   applyHiddenStore();
   touch();
   showVault();
@@ -1486,15 +1505,27 @@ function renderAccountEditors() {
         h('input', { class: 'field', placeholder: `Email or username used with ${a.provider === 'other' ? 'that provider' : PROVIDERS[a.provider].name}`, value: a.username, maxlength: '300', spellcheck: 'false', autocapitalize: 'off', 'aria-label': `Linked account for account ${n}`, dataset: { field: 'username', idx: i } }),
       ];
     } else {
+      const pick = state.presets.length
+        ? h('div', { class: 'preset-pick' },
+          h('p', { class: 'sub-label', text: 'Use reusable password' }),
+          h('div', { class: 'field select-field' }, icon('key'),
+            h('select', { 'aria-label': `Reusable password for account ${n}`, dataset: { presetPick: i } },
+              h('option', { value: '', text: 'Custom password' }),
+              ...sortedPresets().map((p) => h('option', { value: p.id, text: p.label }))),
+            icon('chevronDown')))
+        : null;
       const pass = h('input', { type: 'password', value: a.password, maxlength: '500', spellcheck: 'false', autocapitalize: 'off', autocomplete: 'new-password', 'aria-label': `Password for account ${n}`, dataset: { field: 'password', idx: i } });
       const date = a._origUpdatedAt && fmtDate(a._origUpdatedAt);
       body = [
         h('input', { class: 'field', placeholder: 'Username or email', value: a.username, maxlength: '300', spellcheck: 'false', autocapitalize: 'off', 'aria-label': `Username for account ${n}`, dataset: { field: 'username', idx: i } }),
+        pick,
+        pick ? h('p', { class: 'sub-label', text: 'Password' }) : null,
         h('div', { class: 'field field-with-btns' }, pass,
           h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Show password', dataset: { accAction: 'toggle', idx: i } }, icon('eye')),
           h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Generate password', dataset: { accAction: 'generate', idx: i } }, icon('refresh'))),
         h('div', { class: 'meter' }, h('div', { class: 'meter-fill', dataset: { meter: i } })),
         h('p', { class: 'hint', dataset: { meterText: i } }),
+        pick ? h('p', { class: 'hint preset-note', dataset: { presetNote: i } }, icon('key'), h('span')) : null,
         date ? h('p', { class: 'pw-date', dataset: { pwDate: i } }, icon('clock'), h('span', { text: `Password updated: ${date}` })) : null,
       ];
     }
@@ -1508,7 +1539,7 @@ function renderAccountEditors() {
       h('p', { class: 'sub-label', text: 'Notes (optional)' }),
       h('textarea', { class: 'field', rows: '3', placeholder: 'Security questions, PIN hints, backup codes…', value: a.notes, maxlength: '2000', 'aria-label': `Notes for account ${n}`, dataset: { field: 'notes', idx: i } }));
   }));
-  state.editAccounts.forEach((_, i) => updateMeter(i));
+  state.editAccounts.forEach((_, i) => { updateMeter(i); syncPresetPick(i); });
 }
 
 function onAccountsInput(e) {
@@ -1518,6 +1549,7 @@ function onAccountsInput(e) {
   state.editAccounts[i][field] = e.target.value;
   if (field === 'password') {
     updateMeter(i);
+    syncPresetPick(i);
     const date = $('accounts').querySelector(`[data-pw-date="${i}"]`);
     if (date) date.hidden = state.editAccounts[i].password !== state.editAccounts[i]._origPassword;
   }
@@ -1555,6 +1587,7 @@ function onAccountsClick(e) {
     setIcon(toggle, 'eyeOff');
     toggle.setAttribute('aria-label', 'Hide password');
     updateMeter(i);
+    syncPresetPick(i);
     const date = $('accounts').querySelector(`[data-pw-date="${i}"]`);
     if (date) date.hidden = true;
   }
@@ -1770,13 +1803,7 @@ function strength(pw) {
 
 function updateMeter(i) {
   const pw = state.editAccounts[i] ? state.editAccounts[i].password : '';
-  const fill = $('accounts').querySelector(`[data-meter="${i}"]`);
-  const text = $('accounts').querySelector(`[data-meter-text="${i}"]`);
-  if (!fill || !text) return;
-  const { bits, label } = strength(pw);
-  fill.style.width = Math.min(100, bits) + '%';
-  fill.className = 'meter-fill' + (label === 'Weak' ? ' weak' : label === 'Fair' ? ' fair' : '');
-  text.textContent = pw ? `${label} · ${[...pw].length} characters` : '';
+  paintMeter($('accounts').querySelector(`[data-meter="${i}"]`), $('accounts').querySelector(`[data-meter-text="${i}"]`), pw);
 }
 
 /* ---------- Export ---------- */
@@ -1808,6 +1835,8 @@ function exportBackup() {
 function openSettings() {
   showView('view-settings');
   $('settings-error').textContent = '';
+  state.presetEdit = null;
+  renderPresets();
   $('menu-bio').hidden = !state.bioSupported;
   syncSettingsBio();
 }
@@ -2296,7 +2325,7 @@ function handleBack() {
   if (isOpen('quick')) return void closeQuick(), true;
   if (isOpen('view-import')) return void requestLeaveImport(openSettings), true;
   if (isOpen('view-quickset')) return void openSettings(), true;
-  if (isOpen('view-settings')) return void showVault(), true;
+  if (isOpen('view-settings')) return void requestLeaveSettings(showVault), true;
   if (isOpen('view-reset1') || isOpen('view-reset2')) return void onResetBack(), true;
   return false;
 }
@@ -2508,7 +2537,292 @@ async function runHiddenSync() {
 }
 
 /* ================================================================== */
-/* Unsaved changes guard                                               */
+/* Reusable passwords (Settings) and the picker in the login editor    */
+/* ================================================================== */
+
+// All presets live in one encrypted row (PRESETS_ID), sealed like a login with
+// the vault key and bound to its id. A login keeps its own copy of the password,
+// so editing a preset never changes logins that already use it.
+
+const presetDel = { timer: null };
+
+/** Returns the presets list, or null if the row can't be decrypted. */
+async function decryptPresets(row) {
+  try {
+    const plain = await subtle.decrypt(
+      { name: 'AES-GCM', iv: b64uDecode(row.iv), additionalData: te.encode('passvolt/v2/' + row.id) },
+      state.dek,
+      b64uDecode(row.ct)
+    );
+    return normalizePresets(JSON.parse(td.decode(plain)).presets);
+  } catch {
+    return null;
+  }
+}
+
+function normalizePresets(list) {
+  if (!Array.isArray(list)) return [];
+  return list
+    .filter((p) => p && typeof p.label === 'string' && p.label.trim() && typeof p.password === 'string' && p.password)
+    .slice(0, PRESET_MAX)
+    .map((p) => ({
+      id: typeof p.id === 'string' && /^[A-Za-z0-9-]{1,64}$/.test(p.id) ? p.id : crypto.randomUUID(),
+      label: p.label.trim().slice(0, PRESET_LABEL_MAX),
+      password: p.password.slice(0, PRESET_PASS_MAX),
+      updatedAt: String(p.updatedAt || ''),
+    }));
+}
+
+function sortedPresets() {
+  return [...state.presets].sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: 'base' }));
+}
+
+/** How many saved password logins use exactly this password. */
+function presetUses(pw) {
+  let n = 0;
+  for (const e of state.entries.values()) {
+    if (e) for (const a of e.accounts) if (a.type === 'password' && a.password === pw) n++;
+  }
+  return n;
+}
+
+function paintMeter(fill, text, pw) {
+  if (!fill || !text) return;
+  const { bits, label } = strength(pw);
+  fill.style.width = Math.min(100, bits) + '%';
+  fill.className = 'meter-fill' + (label === 'Weak' ? ' weak' : label === 'Fair' ? ' fair' : '');
+  text.textContent = pw ? `${label} · ${[...pw].length} characters` : '';
+}
+
+/* ---------- Editor picker ---------- */
+
+/** Shows which preset the account's password matches, if any. */
+function syncPresetPick(i) {
+  const sel = $('accounts').querySelector(`select[data-preset-pick="${i}"]`);
+  if (!sel) return;
+  const acc = state.editAccounts[i];
+  const p = acc && acc.password ? state.presets.find((x) => x.password === acc.password) : null;
+  sel.value = p ? p.id : '';
+  sel.closest('.select-field').classList.toggle('on', !!p);
+  const note = $('accounts').querySelector(`[data-preset-note="${i}"]`);
+  if (note) {
+    note.hidden = !p;
+    note.lastChild.textContent = p ? `Using ${p.label}. Type to use a custom password instead.` : '';
+  }
+}
+
+function onPresetPick(e) {
+  const sel = e.target.closest('select[data-preset-pick]');
+  if (!sel) return;
+  const i = Number(sel.dataset.presetPick);
+  const acc = state.editAccounts[i];
+  if (!acc) return;
+  const p = state.presets.find((x) => x.id === sel.value);
+  const pass = $('accounts').querySelector(`input[data-field="password"][data-idx="${i}"]`);
+  acc.password = p ? p.password : '';
+  pass.value = acc.password;
+  updateMeter(i);
+  syncPresetPick(i);
+  const date = $('accounts').querySelector(`[data-pw-date="${i}"]`);
+  if (date) date.hidden = acc.password !== acc._origPassword;
+  if (!p) pass.focus();
+}
+
+/* ---------- Settings manager ---------- */
+
+function presetDirty() {
+  const p = state.presetEdit;
+  return !!p && isOpen('view-settings') && (p.label !== p.origLabel || p.password !== p.origPassword);
+}
+
+function renderPresets() {
+  const list = $('preset-list');
+  if (!list) return;
+  clearTimeout(presetDel.timer);
+  const edit = state.presetEdit;
+  if (state.presetsError) {
+    list.replaceChildren(h('p', { class: 'preset-empty', text: "Couldn't read your reusable passwords. Lock PassVolt and unlock it again." }));
+    $('preset-add').hidden = true;
+    return;
+  }
+  const rows = sortedPresets().map((p) => (edit && edit.id === p.id ? presetForm(edit) : presetRow(p)));
+  if (edit && !edit.id) rows.push(presetForm(edit));
+  if (!rows.length) rows.push(h('p', { class: 'preset-empty', text: 'Save a password you use on several sites, then pick it by name when you add a login.' }));
+  list.replaceChildren(...rows);
+  $('preset-add').hidden = !!edit || state.presets.length >= PRESET_MAX;
+  if (edit) paintMeter($('preset-meter'), $('preset-meter-text'), edit.password);
+}
+
+function presetRow(p) {
+  const n = presetUses(p.password);
+  return h('div', { class: 'preset-row' },
+    h('span', { class: 'preset-key' }, icon('key')),
+    h('span', { class: 'preset-main' },
+      h('span', { class: 'preset-label', text: p.label }),
+      h('span', { class: 'preset-dots', text: '••••••••••', 'aria-label': 'Password hidden' })),
+    h('span', { class: 'tag preset-uses' + (n ? '' : ' none'), text: n ? `${n} ${n === 1 ? 'login' : 'logins'}` : 'Not used yet' }),
+    h('button', { type: 'button', class: 'icon-btn', 'aria-label': `Edit ${p.label}`, dataset: { presetAction: 'edit', id: p.id } }, icon('edit')));
+}
+
+function presetForm(edit) {
+  return h('div', { class: 'preset-row preset-form' },
+    h('label', { class: 'sub-label', for: 'preset-label', text: 'Label' }),
+    h('input', { class: 'field', id: 'preset-label', value: edit.label, maxlength: String(PRESET_LABEL_MAX), placeholder: 'Personal', autocomplete: 'off', spellcheck: 'false', dataset: { presetField: 'label' } }),
+    h('label', { class: 'sub-label', for: 'preset-pass', text: 'Password' }),
+    h('div', { class: 'field field-with-btns' },
+      h('input', { id: 'preset-pass', type: 'password', value: edit.password, maxlength: String(PRESET_PASS_MAX), autocomplete: 'new-password', spellcheck: 'false', autocapitalize: 'off', dataset: { presetField: 'password' } }),
+      h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Show password', dataset: { presetAction: 'toggle' } }, icon('eye')),
+      h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Generate password', dataset: { presetAction: 'generate' } }, icon('refresh'))),
+    h('div', { class: 'meter' }, h('div', { class: 'meter-fill', id: 'preset-meter' })),
+    h('p', { class: 'hint', id: 'preset-meter-text' }),
+    h('div', { class: 'preset-actions' },
+      edit.id
+        ? h('button', { type: 'button', class: 'btn btn-danger-outline preset-delete', 'aria-label': `Delete ${edit.origLabel}`, dataset: { presetAction: 'delete' } }, icon('trash'), h('span', { class: 'preset-delete-text' }))
+        : null,
+      h('button', { type: 'button', class: 'btn btn-secondary', text: 'Cancel', dataset: { presetAction: 'cancel' } }),
+      h('button', { type: 'button', class: 'btn btn-primary', id: 'preset-save', text: 'Save', dataset: { presetAction: 'save' } })));
+}
+
+function onPresetAdd() {
+  $('preset-error').textContent = '';
+  state.presetEdit = { id: null, label: '', password: '', origLabel: '', origPassword: '' };
+  renderPresets();
+  $('preset-label').focus();
+}
+
+function openPresetForm(id) {
+  const p = state.presets.find((x) => x.id === id);
+  if (!p) return;
+  $('preset-error').textContent = '';
+  state.presetEdit = { id, label: p.label, password: p.password, origLabel: p.label, origPassword: p.password };
+  renderPresets();
+  $('preset-label').focus();
+}
+
+function closePresetForm() {
+  state.presetEdit = null;
+  $('preset-error').textContent = '';
+  renderPresets();
+}
+
+/** Closes the preset form, asking first if it has unsaved changes. */
+function requestClosePreset(then) {
+  const done = () => { state.presetEdit = null; then(); };
+  if (!presetDirty()) return done();
+  const e = state.presetEdit;
+  askDiscard(`Your changes to ${e.origLabel || e.label.trim() || 'this reusable password'} haven't been saved.`, done);
+}
+
+/** Leaves Settings; the preset form's contents are dropped from the page. */
+function requestLeaveSettings(then) {
+  requestClosePreset(() => {
+    $('preset-error').textContent = '';
+    $('preset-list').replaceChildren();
+    then();
+  });
+}
+
+function onPresetInput(e) {
+  const f = e.target.dataset.presetField;
+  if (!f || !state.presetEdit) return;
+  state.presetEdit[f] = e.target.value;
+  if (f === 'password') paintMeter($('preset-meter'), $('preset-meter-text'), e.target.value);
+  $('preset-error').textContent = '';
+}
+
+function onPresetClick(e) {
+  const btn = e.target.closest('[data-preset-action]');
+  if (!btn) return;
+  const action = btn.dataset.presetAction;
+  if (action === 'edit') return void requestClosePreset(() => openPresetForm(btn.dataset.id));
+  const edit = state.presetEdit;
+  if (!edit) return;
+  const pass = $('preset-pass');
+  if (action === 'toggle') {
+    const show = pass.type === 'password';
+    pass.type = show ? 'text' : 'password';
+    setIcon(btn, show ? 'eyeOff' : 'eye');
+    btn.setAttribute('aria-label', show ? 'Hide password' : 'Show password');
+  } else if (action === 'generate') {
+    edit.password = generatePassword();
+    pass.value = edit.password;
+    pass.type = 'text';
+    const toggle = btn.previousElementSibling;
+    setIcon(toggle, 'eyeOff');
+    toggle.setAttribute('aria-label', 'Hide password');
+    paintMeter($('preset-meter'), $('preset-meter-text'), edit.password);
+    $('preset-error').textContent = '';
+  } else if (action === 'cancel') {
+    closePresetForm();
+  } else if (action === 'delete') {
+    onPresetDelete(btn);
+  } else if (action === 'save') {
+    savePresetForm();
+  }
+}
+
+/** Delete takes two taps: the first arms the button for 4 seconds. */
+function onPresetDelete(btn) {
+  const text = btn.querySelector('.preset-delete-text');
+  if (!btn.classList.contains('armed')) {
+    btn.classList.add('armed');
+    text.textContent = 'Tap again to delete';
+    clearTimeout(presetDel.timer);
+    presetDel.timer = setTimeout(() => {
+      btn.classList.remove('armed');
+      text.textContent = '';
+    }, 4000);
+    return;
+  }
+  clearTimeout(presetDel.timer);
+  const edit = state.presetEdit;
+  savePresets(state.presets.filter((p) => p.id !== edit.id), `${edit.origLabel} deleted`, btn);
+}
+
+function savePresetForm() {
+  const edit = state.presetEdit;
+  const err = $('preset-error');
+  err.textContent = '';
+  const label = edit.label.trim();
+  if (!label) return void (err.textContent = 'Enter a label, like Personal.');
+  if (!edit.password) return void (err.textContent = 'Enter a password, or tap the refresh icon to generate one.');
+  const clash = state.presets.find((p) => p.id !== edit.id && p.label.toLowerCase() === label.toLowerCase());
+  if (clash) return void (err.textContent = `You already have one called ${clash.label}. Pick another label.`);
+  if (!edit.id && state.presets.length >= PRESET_MAX) return void (err.textContent = `You can keep up to ${PRESET_MAX} reusable passwords.`);
+  const before = edit.id && state.presets.find((p) => p.id === edit.id);
+  const now = new Date().toISOString();
+  const item = {
+    id: edit.id || crypto.randomUUID(),
+    label,
+    password: edit.password,
+    updatedAt: before && before.password === edit.password ? before.updatedAt || now : now,
+  };
+  const list = edit.id ? state.presets.map((p) => (p.id === edit.id ? item : p)) : [...state.presets, item];
+  savePresets(list, edit.id ? `${label} saved` : `${label} added`, $('preset-save'));
+}
+
+async function savePresets(list, message, btn) {
+  const err = $('preset-error');
+  setBusy(btn, true, btn.classList.contains('preset-delete') ? 'Deleting…' : 'Saving…');
+  try {
+    const { iv, ct } = await encryptEntry(PRESETS_ID, { kind: 'presets', presets: list });
+    const res = await api('save', { id: PRESETS_ID, iv, ct });
+    if (!state.dek) return; // locked while saving
+    state.rows.set(PRESETS_ID, { id: PRESETS_ID, iv, ct, updated: res.updated });
+    state.presets = list;
+    state.presetEdit = null;
+    renderPresets();
+    toast(message);
+  } catch (ex) {
+    err.textContent = errorMessage(ex);
+    if (state.presetEdit) renderPresets(); // restores the buttons; the form keeps its contents
+  } finally {
+    setBusy(btn, false);
+  }
+}
+
+/* ================================================================== */
+/* Unsaved changes guard                                              */
 /* ================================================================== */
 
 const discard = { onDiscard: null };
@@ -2670,12 +2984,16 @@ async function init() {
   on('protect-continue', 'click', onProtectContinue);
   on('lock-btn', 'click', () => lockVault());
   on('menu-btn', 'click', openSettings);
-  for (const b of document.querySelectorAll('[data-to-vault]')) b.addEventListener('click', showVault);
+  for (const b of document.querySelectorAll('[data-to-vault]')) b.addEventListener('click', () => requestLeaveSettings(showVault));
   for (const b of document.querySelectorAll('[data-to-settings]')) {
     b.addEventListener('click', () => (isOpen('view-import') ? requestLeaveImport(openSettings) : openSettings()));
   }
-  on('menu-import', 'click', openImport);
-  on('menu-quick', 'click', openQuickSetup);
+  on('menu-import', 'click', () => requestLeaveSettings(openImport));
+  on('menu-quick', 'click', () => requestLeaveSettings(openQuickSetup));
+  on('preset-add', 'click', onPresetAdd);
+  on('preset-list', 'click', onPresetClick);
+  on('preset-list', 'input', onPresetInput);
+  on('accounts', 'change', onPresetPick);
   on('menu-export', 'click', exportBackup);
   on('settings-bio-toggle', 'change', onSettingsBio);
   on('import-file', 'change', onImportFile);
@@ -2689,7 +3007,7 @@ async function init() {
   on('quick-list', 'click', onQuickListClick);
   on('quick-close', 'click', closeQuick);
   on('quick-open', 'click', () => {
-    if (state.quickSite) window.open('https://' + state.quickSite, '_blank', 'noopener');
+    if (state.quickSite) window.open('https://' + state.quickSite, '_blank', 'noopener,noreferrer');
   });
   on('quick', 'click', (e) => {
     if (e.target === e.currentTarget) closeQuick();
@@ -2714,7 +3032,7 @@ async function init() {
   on('discard-confirm', 'click', onDiscardConfirm);
   // Closing or reloading the page with unsaved edits: the browser asks first.
   addEventListener('beforeunload', (e) => {
-    if (editorDirty() || importDirty()) { e.preventDefault(); e.returnValue = ''; }
+    if (editorDirty() || importDirty() || presetDirty()) { e.preventDefault(); e.returnValue = ''; }
   });
   on('list', 'click', onListClick);
   on('edit-form', 'submit', onSave);

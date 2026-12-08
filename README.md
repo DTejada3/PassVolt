@@ -46,6 +46,20 @@ Tap the eye-off button on a site to hide it once you've updated its password. Hi
 
 Closing the add/edit screen (×, Escape or Back) with changes you haven't saved asks **Discard unsaved changes?** with **Keep editing** and **Discard**. The import screen asks the same after you've picked a file but before importing. The 5-minute idle lock never waits for this question, so unsaved edits are dropped when it locks.
 
+## Reusable passwords
+
+**Settings → Reusable passwords** keeps labeled passwords you use on more than one site (for example *Personal* or *Work*). Add one with a label and a password (type it or tap the refresh icon to generate one), tap the pencil to change it, and tap the trash icon twice to delete it. Each one shows how many saved logins use that exact password.
+
+All of them are stored together in one encrypted row of the sheet (id `pv-presets`), sealed with the vault key exactly like a login, so the sheet only holds ciphertext.
+
+In the add/edit screen, Password accounts get a **Use reusable password** menu above the password field. Picking a label fills in that password; typing in the field switches back to a custom password. A login keeps its own copy, so editing or deleting a reusable password later doesn't change logins that already use it.
+
+Leaving Settings with an unsaved reusable password asks the same **Discard unsaved changes?** question as the editor.
+
+## Site links
+
+Website links on the cards and the quick-access **Open site** button open in a new browser tab (`target="_blank"` with `rel="noopener noreferrer"`), so a site never loads inside PassVolt. When PassVolt is installed as an app on Android, they open in Chrome rather than in the app window. PassVolt has no native Android wrapper; if you ever put it inside a WebView app, that app must send `http`/`https` links to the browser with `Intent.ACTION_VIEW`.
+
 ## Site photo icons
 
 In the editor, **Icon → Upload photo** lets you pick a photo (camera or gallery on a phone) to use as the site's icon instead of its first letter. The photo is center-cropped to a square and shrunk to 96 × 96 on your device (usually a few KB), then stored inside the login itself, so it's encrypted like everything else and the sheet never holds a readable image. JPG, PNG, WebP and GIF work (HEIC where the browser can open it); SVG files aren't accepted. **Remove** goes back to the letter.

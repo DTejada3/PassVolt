@@ -15,9 +15,9 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
-  <meta name="pv-build" content="3.4.0">
-  <link rel="stylesheet" href="styles.css?v=3.4.0">
-  <script src="app.js?v=3.4.0" defer></script>
+  <meta name="pv-build" content="3.5.0">
+  <link rel="stylesheet" href="styles.css?v=3.5.0">
+  <script src="app.js?v=3.5.0" defer></script>
 </head>
 <body>
   <!-- Loading -->
@@ -213,6 +213,13 @@
         <span class="menu-text"><span>Quick access</span><span class="muted small">Bookmark button and share</span></span>
         <span data-icon="chevronRight" class="muted"></span>
       </button>
+      <section class="preset-section" aria-labelledby="preset-title">
+        <h3 class="settings-section" id="preset-title">Reusable passwords</h3>
+        <div id="preset-list" class="preset-list"></div>
+        <p class="form-error" id="preset-error" role="alert"></p>
+        <button type="button" class="preset-add" id="preset-add"><span data-icon="plus"></span><span>Add reusable password</span></button>
+        <p class="hint">Encrypted in your vault like your logins. Editing one here doesn't change logins that already use it.</p>
+      </section>
       <label class="menu-item" id="menu-bio" for="settings-bio-toggle" hidden>
         <span data-icon="fingerprint" class="menu-icon"></span>
         <span class="menu-text"><span>Fingerprint unlock</span><span class="muted small" id="settings-bio-state">Off for this phone</span></span>
@@ -224,7 +231,7 @@
         <span class="menu-text"><span>Export encrypted backup</span><span class="muted small">Download a .json file</span></span>
         <span data-icon="chevronRight" class="muted"></span>
       </button>
-      <p class="muted small center-text settings-foot">PassVolt v3.4 · Locks after 5 min idle</p>
+      <p class="muted small center-text settings-foot">PassVolt v3.5 · Locks after 5 min idle</p>
     </div>
   </div>
 
