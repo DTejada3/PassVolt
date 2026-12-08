@@ -830,3 +830,65 @@ textarea.field { height: auto; min-height: 70px; padding: 10px 14px; resize: ver
 .icon-buttons .pill { cursor: pointer; }
 .icon-row .hint { margin: 6px 0 0; }
 .danger-link { color: var(--crimson); margin: 0; padding: 4px; }
+
+/* ================================================================== */
+/* v3.4: search clear, hidden tiles, unsaved-changes guard             */
+/* ================================================================== */
+
+.search input::-webkit-search-cancel-button { -webkit-appearance: none; appearance: none; display: none; }
+.search { padding-right: 6px; }
+.search-clear {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: 0;
+  background: rgba(0, 240, 255, 0.15);
+  color: var(--cyan);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  cursor: pointer;
+}
+.search-clear[hidden] { display: none; }
+.search-clear:hover { background: rgba(0, 240, 255, 0.25); box-shadow: var(--glow); }
+.search-clear .icon { width: 16px; height: 16px; }
+
+.hidden-row { display: flex; align-items: center; gap: 10px; max-width: 760px; margin: 8px auto 0; }
+.hidden-row[hidden] { display: none; }
+.show-hidden {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(0, 240, 255, 0.5);
+  background: rgba(0, 240, 255, 0.08);
+  color: var(--cyan);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.show-hidden.on { background: var(--cyan); color: var(--on-cyan); border-color: var(--cyan); }
+.show-hidden .icon { width: 15px; height: 15px; }
+.unhide-all { margin: 0; padding: 4px; font-size: 13px; color: var(--mu); text-decoration: underline; }
+
+.hide-btn { color: #64748B; }
+.hide-btn:hover { color: var(--cyan); }
+.card.is-hidden { opacity: 0.55; border-style: dashed; }
+.card.is-hidden.open { opacity: 0.85; }
+.hidden-tag {
+  flex: none;
+  font-size: 11px;
+  color: #FBBF24;
+  background: rgba(245, 158, 11, 0.12);
+  border-radius: 999px;
+  padding: 1px 7px;
+  white-space: nowrap;
+}
+
+.modal-icon-warn { background: rgba(251, 113, 133, 0.12); color: var(--crimson); }
+.btn-danger-outline { border-color: var(--crimson); color: var(--crimson); background: none; }
+.btn-danger-outline:hover { background: rgba(251, 113, 133, 0.08); }

@@ -4,7 +4,7 @@
  * origin and are left alone, so nothing secret is ever cached.
  */
 // BUILD must match <meta name="pv-build"> in index.html and BUILD in app.js.
-const BUILD = '3.3.0';
+const BUILD = '3.4.0';
 const CACHE = 'passvolt-shell-' + BUILD;
 const SHELL = [
   './',

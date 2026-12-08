@@ -1,4 +1,4 @@
-/* PassVolt Secure System (v3.3)
+/* PassVolt Secure System (v3.4)
  *
  * Everything sensitive happens in this file, on your device.
  *
@@ -13,7 +13,7 @@
 'use strict';
 
 // BUILD must match <meta name="pv-build"> in index.html and BUILD in sw.js.
-const BUILD = '3.3.0';
+const BUILD = '3.4.0';
 const HEAL_KEY = 'pv-heal';
 const API_TIMEOUT_MS = 30 * 1000;
 const API_TIMEOUT_LONG_MS = 60 * 1000; // batch import and the v1 upgrade
@@ -30,6 +30,8 @@ const ICON_MAX_CHARS = 24000;  // data URL; a 96 px photo is usually 4,000-9,000
 const ICON_MAX_INPUT = 30 * 1024 * 1024;
 const DEVICE_STORE = 'pv-device';
 const BIO_DISMISSED = 'pv-bio-dismissed';
+const HIDDEN_STORE = 'pv-hidden'; // { ids: { id: hiddenAt }, pending: { id: true } } — ids are random, not site names
+const HIDDEN_SYNC_DELAY_MS = 800;
 const RECOVERY_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // no I, O, 0, 1
 const RECOVERY_LENGTH = 24; // 24 x 5 bits = 120 bits
 
@@ -58,7 +60,9 @@ const state = {
   editIcon: '',          // data URL of the site photo being edited, or ''
   notesOpen: new Set(),  // "id:index"
   openCards: new Set(),  // website cards expanded by the user (memory only)
-  searchClosed: new Set(), // cards the user collapsed while a search is active
+  searchOpen: new Set(),   // cards the user opened while a search is active
+  showHidden: false,       // "Show all": include hidden tiles in the list
+  editSnapshot: '',        // editor contents when it opened, to spot unsaved edits
   visibleIds: [],
   pendingSite: null,     // a site to show in quick access once unlocked
   importRows: [],
@@ -95,6 +99,7 @@ const ICONS = {
   edit: 'M4 20h4L19 9l-4-4L4 16zM13 7l4 4',
   fingerprint: 'M12 11v3a8 8 0 0 0 1 4M8 11a4 4 0 0 1 8 0v1.5M4.5 9A8 8 0 0 1 19 7.5M5 15a12 12 0 0 1-.5-3M16 15v1a12 12 0 0 1-1 4.5M9 21a14 14 0 0 1-1-5v-2M20 11.5a14 14 0 0 1-.4 4',
   menu: 'M4 6h16M4 12h16M4 18h16',
+  fileAlert: 'M14 3v4h4M5 3h9l5 5v13H5zM12 11v4M12 18h.01',
   photo: 'M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4M15 9h.01',
   chevronDown: 'M6 9l6 6 6-6',
   unfold: 'M7 9l5-5 5 5M7 15l5 5 5-5',
@@ -326,6 +331,7 @@ function normalizeEntry(obj) {
   if (!accounts.length) accounts = [blankAccount()];
   const out = { name: String(obj.name || ''), url: String(obj.url || ''), accounts };
   if (validIcon(obj.icon)) out.icon = obj.icon;
+  if (obj.hiddenAt && !isNaN(new Date(obj.hiddenAt))) out.hiddenAt = String(obj.hiddenAt);
   return out;
 }
 
@@ -351,8 +357,9 @@ async function decryptRow(row, key, version) {
 /* Server calls                                                        */
 /* ================================================================== */
 
-async function api(action, payload = {}, allowRelogin = true) {
-  if (action === 'logout') return apiRaw(action, payload, allowRelogin);
+async function api(action, payload = {}, allowRelogin = true, opts = {}) {
+  // Background saves (hiding a tile) don't put up the overlay.
+  if (action === 'logout' || opts.quiet) return apiRaw(action, payload, allowRelogin);
   return withBusy(API_LABELS[action] || 'Syncing…', () => apiRaw(action, payload, allowRelogin));
 }
 
@@ -627,7 +634,10 @@ function wipeSecrets() {
   state.revealed.clear();
   state.notesOpen.clear();
   state.openCards.clear();
-  state.searchClosed.clear();
+  state.searchOpen.clear();
+  state.showHidden = false;
+  state.editSnapshot = '';
+  clearTimeout(hiddenSync.timer);
   state.importRows = [];
   state.quickSite = null;
 }
@@ -637,12 +647,15 @@ function lockVault(reason, { auto = false } = {}) {
   wipeSecrets();
   if (token) api('logout', { token }, false).catch(() => {});
   $('search').value = '';
+  $('search-clear').hidden = true;
   $('list').replaceChildren();
   $('accounts').replaceChildren();
   $('edit-form').reset();
   $('recovery-key').textContent = '';
   $('import-list').replaceChildren();
   $('quick-list').replaceChildren();
+  $('discard-modal').hidden = true;
+  discard.onDiscard = null;
   showLock(reason, { auto });
 }
 
@@ -1082,6 +1095,7 @@ async function loadVault() {
   for (const row of res.entries) state.rows.set(row.id, row);
   const decrypted = await Promise.all(res.entries.map((r) => decryptRow(r, state.dek, 2)));
   res.entries.forEach((row, i) => state.entries.set(row.id, decrypted[i]));
+  applyHiddenStore();
   touch();
   showVault();
 }
@@ -1129,12 +1143,14 @@ function searchText(e) {
 function renderList() {
   const q = $('search').value.trim().toLowerCase();
   const list = $('list');
+  // Search always finds hidden sites; otherwise they show only with "Show all".
   const ids = sortedIds().filter((id) => {
-    if (!q) return true;
     const e = state.entries.get(id);
-    return !!e && searchText(e).includes(q);
+    if (q) return !!e && searchText(e).includes(q);
+    return !e || !e.hiddenAt || state.showHidden;
   });
   $('count').textContent = String(state.entries.size);
+  syncHiddenRow();
 
   state.visibleIds = [];
   syncExpandAll();
@@ -1147,7 +1163,9 @@ function renderList() {
     return;
   }
   if (!ids.length) {
-    list.replaceChildren(h('div', { class: 'empty-state' }, h('p', { text: `No logins match "${$('search').value.trim()}".` })));
+    list.replaceChildren(h('div', { class: 'empty-state' }, h('p', {
+      text: q ? `No logins match "${$('search').value.trim()}".` : 'Every site is hidden. Tap Show all to see them.',
+    })));
     return;
   }
   list.replaceChildren(...ids.map(renderCard));
@@ -1177,14 +1195,16 @@ function renderCard(id) {
     h('div', { class: 'card-titles' },
       h('div', { class: 'card-name-row' },
         h('button', { type: 'button', class: 'card-name', text: e.name || 'Untitled', 'aria-expanded': String(open), 'aria-controls': drawerId, dataset: { action: 'toggle-card', id } }),
-        n > 1 ? h('span', { class: 'count-badge', text: `${n} accounts` }) : null),
+        n > 1 ? h('span', { class: 'count-badge', text: `${n} accounts` }) : null,
+        e.hiddenAt ? h('span', { class: 'hidden-tag', text: `Hidden · ${fmtShortDate(e.hiddenAt)}` }) : null),
       urlEl),
     h('button', { type: 'button', class: 'icon-btn card-edit', 'aria-label': `Edit ${e.name}`, dataset: { action: 'edit', id } }, icon('edit')),
+    h('button', { type: 'button', class: 'icon-btn hide-btn', 'aria-label': `${e.hiddenAt ? 'Unhide' : 'Hide'} ${e.name}`, dataset: { action: 'toggle-hidden', id } }, icon(e.hiddenAt ? 'eye' : 'eyeOff')),
     h('span', { class: 'chev', 'aria-hidden': 'true' }, icon('chevronDown')));
 
   const drawer = h('div', { class: 'drawer', id: drawerId, inert: !open },
     h('div', { class: 'drawer-inner' }, ...e.accounts.map((a, i) => renderAccount(id, a, i, n, false))));
-  return h('article', { class: 'card' + (open ? ' open' : ''), dataset: { id } }, head, drawer);
+  return h('article', { class: 'card' + (open ? ' open' : '') + (e.hiddenAt ? ' is-hidden' : ''), dataset: { id } }, head, drawer);
 }
 
 /** The site's photo if it has one, otherwise its first letter. */
@@ -1200,14 +1220,14 @@ function searching() {
   return !!$('search').value.trim();
 }
 
-/** While searching, matches start open; otherwise only the cards you opened. */
+/** Search results start collapsed; clearing the search brings back the cards you had open. */
 function cardOpen(id) {
-  return searching() ? !state.searchClosed.has(id) : state.openCards.has(id);
+  return (searching() ? state.searchOpen : state.openCards).has(id);
 }
 
 function setCardOpen(id, open) {
-  if (searching()) open ? state.searchClosed.delete(id) : state.searchClosed.add(id);
-  else open ? state.openCards.add(id) : state.openCards.delete(id);
+  const set = searching() ? state.searchOpen : state.openCards;
+  open ? set.add(id) : set.delete(id);
 }
 
 /** Collapsing re-hides that card's passwords and notes. */
@@ -1265,8 +1285,15 @@ function onExpandAll() {
 }
 
 function onSearchInput() {
-  state.searchClosed.clear();
+  state.searchOpen.clear();
+  $('search-clear').hidden = !$('search').value;
   renderList();
+}
+
+function onSearchClear() {
+  $('search').value = '';
+  onSearchInput();
+  $('search').focus();
 }
 
 /** One account row group. compact = quick-access popup (no notes or dates). */
@@ -1341,6 +1368,7 @@ async function onListClick(e) {
   const acc = entry && entry.accounts[idx];
   const key = `${id}:${idx}`;
   if (action === 'toggle-card') toggleCard(id);
+  else if (action === 'toggle-hidden') setHidden(id, !(entry && entry.hiddenAt));
   else if (action === 'edit') openEditor(id);
   else if (action === 'reveal') {
     state.revealed.has(key) ? state.revealed.delete(key) : state.revealed.add(key);
@@ -1401,6 +1429,7 @@ function openEditor(id, prefill) {
   $('edit-delete').hidden = !e;
   $('edit-error').textContent = '';
   renderAccountEditors();
+  state.editSnapshot = editorSnapshot();
   $('quick').hidden = true;
   $('view-edit').hidden = false;
   $('view-edit').scrollTop = 0;
@@ -1427,7 +1456,9 @@ function closeEditor() {
   state.editingId = null;
   state.editAccounts = [];
   state.editIcon = '';
+  state.editSnapshot = '';
   $('f-icon-tile').replaceChildren();
+  $('discard-modal').hidden = true;
 }
 
 function renderAccountEditors() {
@@ -1583,6 +1614,8 @@ async function onSave(e) {
   const id = state.editingId || crypto.randomUUID();
   const entry = { name, url, accounts };
   if (state.editIcon) entry.icon = state.editIcon;
+  const before = state.editingId && state.entries.get(state.editingId);
+  if (before && before.hiddenAt) entry.hiddenAt = before.hiddenAt;
   const btn = $('edit-save');
   setBusy(btn, true, 'Saving…');
   try {
@@ -2077,10 +2110,12 @@ function onIncomingSite() {
   const site = takeIncomingSite();
   if (!site) return;
   if (state.dek) {
-    closeEditor();
-    if ($('view-vault').hidden) showView('view-vault');
-    renderList();
-    showQuick(site);
+    requestCloseEditor(() => {
+      if (importDirty()) return; // stay on the import screen; the link can be opened again
+      if ($('view-vault').hidden) showView('view-vault');
+      renderList();
+      showQuick(site);
+    });
   } else {
     state.pendingSite = site;
     if (!$('view-lock').hidden) {
@@ -2256,9 +2291,11 @@ function isOpen(id) {
 function handleBack() {
   if (loaderBlocking()) return true;
   if (isOpen('exit-modal')) return void closeExitModal(), true;
-  if (isOpen('view-edit')) return void closeEditor(), true;
+  if (isOpen('discard-modal')) return void onDiscardKeep(), true;
+  if (isOpen('view-edit')) return void requestCloseEditor(), true;
   if (isOpen('quick')) return void closeQuick(), true;
-  if (isOpen('view-import') || isOpen('view-quickset')) return void openSettings(), true;
+  if (isOpen('view-import')) return void requestLeaveImport(openSettings), true;
+  if (isOpen('view-quickset')) return void openSettings(), true;
   if (isOpen('view-settings')) return void showVault(), true;
   if (isOpen('view-reset1') || isOpen('view-reset2')) return void onResetBack(), true;
   return false;
@@ -2322,6 +2359,215 @@ function tryAutoBiometric() {
   setTimeout(() => {
     if (isOpen('view-lock') && !state.dek && !$('bio-unlock-btn').disabled) onBiometricUnlock({ auto: true });
   }, 300);
+}
+
+/* ================================================================== */
+/* Hide tiles (password-rotation sweep)                                */
+/* ================================================================== */
+
+const hiddenSync = { timer: null, running: false, warned: false };
+
+function fmtShortDate(iso) {
+  const d = new Date(iso);
+  return isNaN(d) ? '' : d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+}
+
+function loadHiddenStore() {
+  try {
+    const v = JSON.parse(localStorage.getItem(HIDDEN_STORE));
+    if (v && typeof v.ids === 'object' && typeof v.pending === 'object') return v;
+  } catch { /* ignore */ }
+  return { ids: {}, pending: {} };
+}
+
+function saveHiddenStore(store) {
+  try { localStorage.setItem(HIDDEN_STORE, JSON.stringify(store)); } catch { /* ignore */ }
+}
+
+/** After a load: changes this phone hasn't saved yet win; everything else comes from the vault. */
+function applyHiddenStore() {
+  const store = loadHiddenStore();
+  for (const id of Object.keys(store.pending)) {
+    const e = state.entries.get(id);
+    if (!e) { delete store.pending[id]; continue; }
+    const want = store.ids[id] || '';
+    if ((e.hiddenAt || '') !== want) {
+      const next = { ...e };
+      if (want) next.hiddenAt = want; else delete next.hiddenAt;
+      state.entries.set(id, next);
+    } else delete store.pending[id];
+  }
+  store.ids = {};
+  for (const [id, e] of state.entries) if (e && e.hiddenAt) store.ids[id] = e.hiddenAt;
+  saveHiddenStore(store);
+  if (Object.keys(store.pending).length) scheduleHiddenSync(0);
+}
+
+function hiddenCount() {
+  let n = 0;
+  for (const e of state.entries.values()) if (e && e.hiddenAt) n++;
+  return n;
+}
+
+function setHidden(id, hide) {
+  const e = state.entries.get(id);
+  if (!e || !!e.hiddenAt === hide) return;
+  const next = { ...e };
+  if (hide) next.hiddenAt = new Date().toISOString(); else delete next.hiddenAt;
+  state.entries.set(id, next);
+  const store = loadHiddenStore();
+  if (hide) store.ids[id] = next.hiddenAt; else delete store.ids[id];
+  store.pending[id] = true;
+  saveHiddenStore(store);
+  if (hide) {
+    state.openCards.delete(id);
+    forgetShown(id);
+  }
+  if (!hiddenCount()) state.showHidden = false;
+  renderList();
+  if (hide && !state.showHidden && !searching()) toast(`${e.name || 'Site'} hidden`);
+  scheduleHiddenSync();
+}
+
+function onShowHidden() {
+  state.showHidden = !state.showHidden;
+  renderList();
+}
+
+function onUnhideAll() {
+  const ids = [...state.entries].filter(([, e]) => e && e.hiddenAt).map(([id]) => id);
+  const store = loadHiddenStore();
+  for (const id of ids) {
+    const next = { ...state.entries.get(id) };
+    delete next.hiddenAt;
+    state.entries.set(id, next);
+    delete store.ids[id];
+    store.pending[id] = true;
+  }
+  saveHiddenStore(store);
+  state.showHidden = false;
+  renderList();
+  toast(`${ids.length} ${ids.length === 1 ? 'site' : 'sites'} unhidden`);
+  scheduleHiddenSync();
+}
+
+function syncHiddenRow() {
+  const row = $('hidden-row');
+  if (!row) return;
+  const n = hiddenCount();
+  row.hidden = n === 0 || searching();
+  if (row.hidden) return;
+  const pill = $('show-hidden');
+  pill.classList.toggle('on', state.showHidden);
+  pill.setAttribute('aria-pressed', String(state.showHidden));
+  pill.replaceChildren(icon(state.showHidden ? 'eyeOff' : 'eye'),
+    h('span', { text: state.showHidden ? `Showing all · ${n} hidden` : `Show all (${n} hidden)` }));
+  $('unhide-all').hidden = !state.showHidden;
+}
+
+function scheduleHiddenSync(delay = HIDDEN_SYNC_DELAY_MS) {
+  clearTimeout(hiddenSync.timer);
+  hiddenSync.timer = setTimeout(runHiddenSync, delay);
+}
+
+/** Saves hide/unhide changes to the encrypted logins in the background, in batches. */
+async function runHiddenSync() {
+  if (hiddenSync.running) return scheduleHiddenSync();
+  if (!state.dek || !state.token) return;
+  const store = loadHiddenStore();
+  const ids = Object.keys(store.pending).filter((id) => state.entries.get(id));
+  if (!ids.length) return;
+  hiddenSync.running = true;
+  try {
+    for (let i = 0; i < ids.length; i += BATCH_SIZE) {
+      const chunk = ids.slice(i, i + BATCH_SIZE);
+      const sent = chunk.map((id) => ({ id, hiddenAt: state.entries.get(id).hiddenAt || '' }));
+      const rows = await Promise.all(chunk.map(async (id) => ({ id, ...(await encryptEntry(id, state.entries.get(id))) })));
+      await api('saveBatch', { entries: rows }, true, { quiet: true });
+      const updated = new Date().toISOString();
+      const now = loadHiddenStore();
+      rows.forEach((r, j) => {
+        if (!state.dek) return;
+        state.rows.set(r.id, { ...r, updated });
+        // Clear "pending" only if nothing changed while we were saving.
+        const cur = state.entries.get(r.id);
+        if (cur && (cur.hiddenAt || '') === sent[j].hiddenAt) delete now.pending[r.id];
+      });
+      saveHiddenStore(now);
+    }
+    hiddenSync.warned = false;
+  } catch {
+    if (state.dek && !hiddenSync.warned) {
+      hiddenSync.warned = true;
+      toast("Couldn't save hidden sites yet. This phone will retry.");
+    }
+  } finally {
+    hiddenSync.running = false;
+  }
+  if (state.dek && Object.keys(loadHiddenStore().pending).some((id) => state.entries.get(id))) scheduleHiddenSync(hiddenSync.warned ? 30000 : 0);
+}
+
+/* ================================================================== */
+/* Unsaved changes guard                                               */
+/* ================================================================== */
+
+const discard = { onDiscard: null };
+
+function editorSnapshot() {
+  return JSON.stringify({
+    name: $('f-name').value,
+    url: $('f-url').value,
+    icon: state.editIcon,
+    accounts: state.editAccounts.map(({ _origPassword, _origUpdatedAt, ...a }) => a),
+  });
+}
+
+function editorDirty() {
+  return isOpen('view-edit') && editorSnapshot() !== state.editSnapshot;
+}
+
+function importDirty() {
+  return isOpen('view-import') && state.importRows.length > 0;
+}
+
+function askDiscard(message, onDiscard) {
+  discard.onDiscard = onDiscard;
+  $('discard-desc').textContent = message;
+  $('discard-modal').hidden = false;
+  setTimeout(() => $('discard-keep').focus(), 50);
+}
+
+function onDiscardKeep() {
+  discard.onDiscard = null;
+  $('discard-modal').hidden = true;
+}
+
+function onDiscardConfirm() {
+  const fn = discard.onDiscard;
+  discard.onDiscard = null;
+  $('discard-modal').hidden = true;
+  if (fn) fn();
+}
+
+/** Closes the editor, asking first if there are unsaved edits. then() runs once it's closed. */
+function requestCloseEditor(then) {
+  const done = () => { closeEditor(); if (then) then(); };
+  if (!editorDirty()) return done();
+  const name = $('f-name').value.trim() || state.entries.get(state.editingId)?.name || 'this login';
+  askDiscard(`Your edits to ${name} haven't been saved.`, done);
+}
+
+/** Leaves the import screen, asking first if a file was read but not imported. */
+function requestLeaveImport(then) {
+  const done = () => {
+    state.importRows = [];
+    $('import-list').replaceChildren();
+    $('import-preview').hidden = true;
+    then();
+  };
+  if (!importDirty()) return done();
+  const n = state.importRows.filter((r) => r.checked).length;
+  askDiscard(`The ${n} ${n === 1 ? 'login' : 'logins'} you picked from the file haven't been imported.`, done);
 }
 
 /* ================================================================== */
@@ -2425,7 +2671,9 @@ async function init() {
   on('lock-btn', 'click', () => lockVault());
   on('menu-btn', 'click', openSettings);
   for (const b of document.querySelectorAll('[data-to-vault]')) b.addEventListener('click', showVault);
-  for (const b of document.querySelectorAll('[data-to-settings]')) b.addEventListener('click', openSettings);
+  for (const b of document.querySelectorAll('[data-to-settings]')) {
+    b.addEventListener('click', () => (isOpen('view-import') ? requestLeaveImport(openSettings) : openSettings()));
+  }
   on('menu-import', 'click', openImport);
   on('menu-quick', 'click', openQuickSetup);
   on('menu-export', 'click', exportBackup);
@@ -2459,9 +2707,18 @@ async function init() {
   on('add-btn', 'click', () => openEditor(null));
   on('search', 'input', onSearchInput);
   on('expand-all', 'click', onExpandAll);
+  on('search-clear', 'click', onSearchClear);
+  on('show-hidden', 'click', onShowHidden);
+  on('unhide-all', 'click', onUnhideAll);
+  on('discard-keep', 'click', onDiscardKeep);
+  on('discard-confirm', 'click', onDiscardConfirm);
+  // Closing or reloading the page with unsaved edits: the browser asks first.
+  addEventListener('beforeunload', (e) => {
+    if (editorDirty() || importDirty()) { e.preventDefault(); e.returnValue = ''; }
+  });
   on('list', 'click', onListClick);
   on('edit-form', 'submit', onSave);
-  on('edit-cancel', 'click', closeEditor);
+  on('edit-cancel', 'click', () => requestCloseEditor());
   on('edit-delete', 'click', onDelete);
   on('accounts', 'input', onAccountsInput);
   on('accounts', 'click', onAccountsClick);
@@ -2473,7 +2730,8 @@ async function init() {
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
     if (!$('exit-modal').hidden) onExitCancel();
-    else if (!$('view-edit').hidden) closeEditor();
+    else if (!$('discard-modal').hidden) onDiscardKeep();
+    else if (!$('view-edit').hidden) requestCloseEditor();
     else if (!$('quick').hidden) closeQuick();
   });
   for (const ev of ['pointerdown', 'keydown', 'input', 'scroll', 'touchstart']) {

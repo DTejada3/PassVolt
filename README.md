@@ -36,7 +36,15 @@ The email code alone can't open the vault. Without the recovery key or an enroll
 
 ## Collapsible website cards
 
-Each website starts collapsed: monogram, name, domain link, an "N accounts" badge when there's more than one, and a chevron. Tap the header to open its accounts, copy buttons, notes and dates; tap again to close it, which also hides any password you revealed. **Expand all / Collapse all** sits next to the search bar. While you search, matching sites open automatically, and clearing the search puts them back. Which cards are open is kept in memory only and resets when the vault locks.
+Each website starts collapsed: monogram, name, domain link, an "N accounts" badge when there's more than one, and a chevron. Tap the header to open its accounts, copy buttons, notes and dates; tap again to close it, which also hides any password you revealed. **Expand all / Collapse all** sits next to the search bar. Search results start collapsed; the cyan **×** in the search bar clears the search and brings back the full list, with the cards you had open. Which cards are open is kept in memory only and resets when the vault locks.
+
+## Hiding sites during a password rotation
+
+Tap the eye-off button on a site to hide it once you've updated its password. Hidden sites leave the list (search still finds them, dimmed), and a **Show all (N hidden)** pill appears under the search bar: tap it to see them with a "Hidden · date" tag, unhide one with its eye button, or tap **Unhide all**. The hidden flag and date are saved inside the encrypted login in the background, so other devices see them too; this phone also remembers its unsaved hide/unhide changes (by random site ID only) and retries if a save fails. Quick access ignores hiding.
+
+## Unsaved changes
+
+Closing the add/edit screen (×, Escape or Back) with changes you haven't saved asks **Discard unsaved changes?** with **Keep editing** and **Discard**. The import screen asks the same after you've picked a file but before importing. The 5-minute idle lock never waits for this question, so unsaved edits are dropped when it locks.
 
 ## Site photo icons
 

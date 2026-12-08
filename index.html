@@ -15,9 +15,9 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
-  <meta name="pv-build" content="3.3.0">
-  <link rel="stylesheet" href="styles.css?v=3.3.0">
-  <script src="app.js?v=3.3.0" defer></script>
+  <meta name="pv-build" content="3.4.0">
+  <link rel="stylesheet" href="styles.css?v=3.4.0">
+  <script src="app.js?v=3.4.0" defer></script>
 </head>
 <body>
   <!-- Loading -->
@@ -164,8 +164,13 @@
         <label class="search">
           <span data-icon="search"></span>
           <input type="search" id="search" placeholder="Search sites or usernames" autocomplete="off" spellcheck="false" aria-label="Search">
+          <button type="button" class="search-clear" id="search-clear" aria-label="Clear search" hidden><span data-icon="x"></span></button>
         </label>
         <button type="button" class="expand-all" id="expand-all" aria-pressed="false" hidden><span data-icon="unfold"></span><span>Expand all</span></button>
+      </div>
+      <div class="hidden-row" id="hidden-row" hidden>
+        <button type="button" class="show-hidden" id="show-hidden" aria-pressed="false"></button>
+        <button type="button" class="link-btn unhide-all" id="unhide-all" hidden>Unhide all</button>
       </div>
     </header>
     <main id="list" class="list" aria-live="polite"></main>
@@ -219,7 +224,7 @@
         <span class="menu-text"><span>Export encrypted backup</span><span class="muted small">Download a .json file</span></span>
         <span data-icon="chevronRight" class="muted"></span>
       </button>
-      <p class="muted small center-text settings-foot">PassVolt v3.3 · Locks after 5 min idle</p>
+      <p class="muted small center-text settings-foot">PassVolt v3.4 · Locks after 5 min idle</p>
     </div>
   </div>
 
@@ -343,6 +348,19 @@
     </svg>
     <p class="loader-text" id="loader-text">Loading…</p>
     <p class="loader-sub">Taps are paused until it's done</p>
+  </div>
+
+  <!-- Unsaved changes -->
+  <div id="discard-modal" class="modal-backdrop" hidden>
+    <section class="modal-card" role="alertdialog" aria-modal="true" aria-labelledby="discard-title" aria-describedby="discard-desc">
+      <span class="modal-icon modal-icon-warn" data-icon="fileAlert"></span>
+      <h2 id="discard-title">Discard unsaved changes?</h2>
+      <p class="muted small" id="discard-desc">Your edits haven't been saved.</p>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-danger-outline" id="discard-confirm">Discard</button>
+        <button type="button" class="btn btn-primary" id="discard-keep">Keep editing</button>
+      </div>
+    </section>
   </div>
 
   <!-- Exit confirmation (Back at the root view) -->
