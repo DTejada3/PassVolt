@@ -3,12 +3,14 @@
  * Vault data never goes through here: calls to Apps Script are on another
  * origin and are left alone, so nothing secret is ever cached.
  */
-const CACHE = 'passvolt-shell-v3-2';
+// BUILD must match <meta name="pv-build"> in index.html and BUILD in app.js.
+const BUILD = '3.1.1';
+const CACHE = 'passvolt-shell-' + BUILD;
 const SHELL = [
   './',
   'index.html',
-  'styles.css',
-  'app.js',
+  'styles.css?v=' + BUILD,
+  'app.js?v=' + BUILD,
   'manifest.webmanifest',
   'icons/icon.svg',
   'icons/icon-192.png',

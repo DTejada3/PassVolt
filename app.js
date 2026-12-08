@@ -1,4 +1,4 @@
-/* PassVolt Secure System (v3.1)
+/* PassVolt Secure System (v3.1.1)
  *
  * Everything sensitive happens in this file, on your device.
  *
@@ -12,6 +12,11 @@
  */
 'use strict';
 
+// BUILD must match <meta name="pv-build"> in index.html and BUILD in sw.js.
+const BUILD = '3.1.1';
+const HEAL_KEY = 'pv-heal';
+const API_TIMEOUT_MS = 30 * 1000;
+const API_TIMEOUT_LONG_MS = 60 * 1000; // batch import and the v1 upgrade
 const API_URL = 'https://script.google.com/macros/s/AKfycbzFG3LfGKax-aQ6PfOWEUB5TTMOS9L5eoP_Dw7CpuhnjJjJAQEyXbFS8oyNNREWZ9Uj/exec';
 const KDF_ITERATIONS = 600000;
 const MIN_PASSWORD = 12;
@@ -29,6 +34,8 @@ const te = new TextEncoder();
 const td = new TextDecoder();
 const subtle = crypto.subtle;
 const $ = (id) => document.getElementById(id);
+/** Adds a listener if the element exists, so one missing element can't stop startup. */
+const on = (id, type, fn) => { const el = $(id); if (el) el.addEventListener(type, fn); };
 
 const state = {
   salt: null,
@@ -334,25 +341,33 @@ async function api(action, payload = {}, allowRelogin = true) {
 async function apiRaw(action, payload, allowRelogin) {
   const body = { action, ...payload };
   if (state.token && !('token' in payload)) body.token = state.token;
+  // A hung connection (weak signal, Apps Script stalling) ends in "Try again" instead of waiting forever.
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), action === 'saveBatch' || action === 'migrate' ? API_TIMEOUT_LONG_MS : API_TIMEOUT_MS);
   let res;
-  try {
-    res = await fetch(API_URL, {
-      method: 'POST',
-      // text/plain keeps this a "simple" request, so no CORS preflight is needed.
-      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify(body),
-      redirect: 'follow',
-      cache: 'no-store',
-      credentials: 'omit',
-    });
-  } catch {
-    throw new AppError('network');
-  }
   let data;
   try {
-    data = await res.json();
-  } catch {
-    throw new AppError('bad_response');
+    try {
+      res = await fetch(API_URL, {
+        method: 'POST',
+        // text/plain keeps this a "simple" request, so no CORS preflight is needed.
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify(body),
+        redirect: 'follow',
+        cache: 'no-store',
+        credentials: 'omit',
+        signal: ctrl.signal,
+      });
+    } catch {
+      throw new AppError(ctrl.signal.aborted ? 'timeout' : 'network');
+    }
+    try {
+      data = await res.json();
+    } catch {
+      throw new AppError(ctrl.signal.aborted ? 'timeout' : 'bad_response');
+    }
+  } finally {
+    clearTimeout(timer);
   }
   if (!data || data.ok !== true) {
     const code = (data && data.error) || 'bad_response';
@@ -409,6 +424,7 @@ function errorMessage(err) {
     case 'bio_cancelled': return 'Fingerprint check was cancelled.';
     case 'entry_too_large': return `${d.name || 'This login'} is too large to save. Shorten its notes or split its accounts across two logins.`;
     case 'bad_recovery': return "That recovery key doesn't match this vault. Check it and try again.";
+    case 'timeout': return 'Apps Script took too long to answer. Check your connection and try again.';
     case 'bad_response': return 'The server sent an unexpected reply. Check that the Apps Script deployment is up to date and authorized.';
     default: return 'Something went wrong. Try again.';
   }
@@ -1979,6 +1995,7 @@ const loader = { depth: 0, showTimer: null, hideTimer: null, shownAt: 0 };
 /** Nested calls share one overlay; the outermost label wins unless setLoaderLabel changes it. */
 function busyStart(label) {
   const el = $('loader');
+  if (!el) return;
   if (loader.depth++ === 0) {
     clearTimeout(loader.hideTimer);
     $('loader-text').textContent = label || 'Loading…';
@@ -2022,7 +2039,8 @@ async function withBusy(label, fn) {
 }
 
 function loaderBlocking() {
-  return !$('loader').hidden;
+  const el = $('loader');
+  return !!el && !el.hidden;
 }
 
 /* ================================================================== */
@@ -2117,10 +2135,77 @@ function tryAutoBiometric() {
 }
 
 /* ================================================================== */
+/* Version check: the page and this script must come from one build    */
+/* ================================================================== */
+
+function pageBuild() {
+  const m = document.querySelector('meta[name="pv-build"]');
+  return m ? m.content : '';
+}
+
+async function clearAppCache() {
+  try {
+    if ('caches' in window) for (const k of await caches.keys()) if (k.startsWith('passvolt-')) await caches.delete(k);
+    if (navigator.serviceWorker) for (const r of await navigator.serviceWorker.getRegistrations()) await r.unregister();
+  } catch { /* best effort */ }
+}
+
+/** Fresh copy of the page; the query makes every cache miss. Keeps a shared site, if any. */
+function reloadFresh() {
+  const keep = new URLSearchParams(location.search);
+  keep.set('pvu', String(Date.now()));
+  location.replace(location.pathname + '?' + keep.toString() + location.hash);
+}
+
+/**
+ * Returns true when the page came from another build (an old index.html cached next to a new
+ * app.js, or the reverse). Repairs once by clearing PassVolt's cache and reloading; if that
+ * didn't help, asks for a reload instead of leaving "Connecting to your vault…" on screen.
+ */
+async function healIfMismatched() {
+  if (pageBuild() === BUILD) {
+    try { sessionStorage.removeItem(HEAL_KEY); } catch { /* ignore */ }
+    if (new URLSearchParams(location.search).has('pvu')) {
+      const q = new URLSearchParams(location.search);
+      q.delete('pvu');
+      const qs = q.toString();
+      history.replaceState(history.state, '', location.pathname + (qs ? '?' + qs : '') + location.hash);
+    }
+    return false;
+  }
+  let tried = false;
+  try {
+    tried = sessionStorage.getItem(HEAL_KEY) === BUILD;
+    sessionStorage.setItem(HEAL_KEY, BUILD);
+  } catch { /* ignore */ }
+  await clearAppCache();
+  if (!tried) {
+    reloadFresh();
+    return true;
+  }
+  const text = $('loading-text');
+  if (text) text.hidden = true;
+  const box = $('loading-error');
+  const msg = $('loading-error-text');
+  const btn = $('retry-btn');
+  if (box && msg && btn) {
+    msg.textContent = 'PassVolt was updated. Reload to continue.';
+    btn.textContent = 'Reload';
+    btn.addEventListener('click', reloadFresh);
+    box.hidden = false;
+  } else if (text) {
+    text.hidden = false;
+    text.textContent = 'PassVolt was updated. Close and reopen it to continue.';
+  }
+  return true;
+}
+
+/* ================================================================== */
 /* Wire up                                                             */
 /* ================================================================== */
 
 async function init() {
+  if (await healIfMismatched()) return;
   for (const el of document.querySelectorAll('[data-icon]')) setIcon(el, el.dataset.icon);
 
   if (!window.isSecureContext || !crypto.subtle) {
@@ -2128,68 +2213,68 @@ async function init() {
     return;
   }
 
-  $('retry-btn').addEventListener('click', boot);
-  $('setup-form').addEventListener('submit', onSetup);
-  $('unlock-form').addEventListener('submit', onUnlock);
-  $('bio-unlock-btn').addEventListener('click', () => onBiometricUnlock());
-  $('forgot-btn').addEventListener('click', startReset);
-  $('reset1-form').addEventListener('submit', onVerifyCode);
-  $('otp').addEventListener('input', onOtpInput);
-  $('otp').addEventListener('keydown', onOtpKey);
-  $('resend-btn').addEventListener('click', sendResetCode);
-  $('reset2-form').addEventListener('submit', onResetSave);
-  $('reset-bio-btn').addEventListener('click', onResetBiometric);
+  on('retry-btn', 'click', boot);
+  on('setup-form', 'submit', onSetup);
+  on('unlock-form', 'submit', onUnlock);
+  on('bio-unlock-btn', 'click', () => onBiometricUnlock());
+  on('forgot-btn', 'click', startReset);
+  on('reset1-form', 'submit', onVerifyCode);
+  on('otp', 'input', onOtpInput);
+  on('otp', 'keydown', onOtpKey);
+  on('resend-btn', 'click', sendResetCode);
+  on('reset2-form', 'submit', onResetSave);
+  on('reset-bio-btn', 'click', onResetBiometric);
   for (const b of document.querySelectorAll('[data-back]')) b.addEventListener('click', onResetBack);
-  $('copy-recovery').addEventListener('click', async (e) => {
+  on('copy-recovery', 'click', async (e) => {
     const btn = e.currentTarget;
     if (await copyText($('recovery-key').textContent, true)) flashCopied(btn);
   });
-  $('bio-toggle').addEventListener('change', onBioToggle);
-  $('saved-check').addEventListener('change', () => ($('protect-error').textContent = ''));
-  $('protect-continue').addEventListener('click', onProtectContinue);
-  $('lock-btn').addEventListener('click', () => lockVault());
-  $('menu-btn').addEventListener('click', openSettings);
+  on('bio-toggle', 'change', onBioToggle);
+  on('saved-check', 'change', () => ($('protect-error').textContent = ''));
+  on('protect-continue', 'click', onProtectContinue);
+  on('lock-btn', 'click', () => lockVault());
+  on('menu-btn', 'click', openSettings);
   for (const b of document.querySelectorAll('[data-to-vault]')) b.addEventListener('click', showVault);
   for (const b of document.querySelectorAll('[data-to-settings]')) b.addEventListener('click', openSettings);
-  $('menu-import').addEventListener('click', openImport);
-  $('menu-quick').addEventListener('click', openQuickSetup);
-  $('menu-export').addEventListener('click', exportBackup);
-  $('settings-bio-toggle').addEventListener('change', onSettingsBio);
-  $('import-file').addEventListener('change', onImportFile);
-  $('import-list').addEventListener('change', onImportListChange);
-  $('import-toggle-all').addEventListener('click', onImportToggleAll);
-  $('import-btn').addEventListener('click', onImport);
-  $('copy-bookmarklet').addEventListener('click', async (e) => {
+  on('menu-import', 'click', openImport);
+  on('menu-quick', 'click', openQuickSetup);
+  on('menu-export', 'click', exportBackup);
+  on('settings-bio-toggle', 'change', onSettingsBio);
+  on('import-file', 'change', onImportFile);
+  on('import-list', 'change', onImportListChange);
+  on('import-toggle-all', 'click', onImportToggleAll);
+  on('import-btn', 'click', onImport);
+  on('copy-bookmarklet', 'click', async (e) => {
     const btn = e.currentTarget;
     if (await copyText($('bookmarklet').textContent, false)) flashCopied(btn);
   });
-  $('quick-list').addEventListener('click', onQuickListClick);
-  $('quick-close').addEventListener('click', closeQuick);
-  $('quick-open').addEventListener('click', () => {
+  on('quick-list', 'click', onQuickListClick);
+  on('quick-close', 'click', closeQuick);
+  on('quick-open', 'click', () => {
     if (state.quickSite) window.open('https://' + state.quickSite, '_blank', 'noopener');
   });
-  $('quick').addEventListener('click', (e) => {
+  on('quick', 'click', (e) => {
     if (e.target === e.currentTarget) closeQuick();
   });
   addEventListener('hashchange', onIncomingSite);
   addEventListener('popstate', onPopState);
   for (const ev of ['pointerdown', 'keydown']) addEventListener(ev, armBack, { capture: true, passive: true });
-  $('exit-cancel').addEventListener('click', onExitCancel);
-  $('exit-confirm').addEventListener('click', onExitConfirm);
+  on('exit-cancel', 'click', onExitCancel);
+  on('exit-confirm', 'click', onExitConfirm);
   addEventListener('focus', tryAutoBiometric);
   // While the overlay is up, keys can't reach the page behind it.
   addEventListener('keydown', (e) => {
     if (loaderBlocking()) { e.preventDefault(); e.stopPropagation(); }
   }, true);
-  $('add-btn').addEventListener('click', () => openEditor(null));
-  $('search').addEventListener('input', renderList);
-  $('list').addEventListener('click', onListClick);
-  $('edit-form').addEventListener('submit', onSave);
-  $('edit-cancel').addEventListener('click', closeEditor);
-  $('edit-delete').addEventListener('click', onDelete);
-  $('accounts').addEventListener('input', onAccountsInput);
-  $('accounts').addEventListener('click', onAccountsClick);
-  $('add-account').addEventListener('click', onAddAccount);
+  on('add-btn', 'click', () => openEditor(null));
+  on('search', 'input', renderList);
+  on('list', 'click', onListClick);
+  on('edit-form', 'submit', onSave);
+  on('edit-cancel', 'click', closeEditor);
+  on('edit-delete', 'click', onDelete);
+  on('accounts', 'input', onAccountsInput);
+  on('accounts', 'click', onAccountsClick);
+  on('add-account', 'click', onAddAccount);
 
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
@@ -2212,7 +2297,9 @@ async function init() {
     navigator.serviceWorker.register('sw.js').catch(() => {});
   }
 
-  state.pendingSite = takeIncomingSite() || null;
+  try {
+    state.pendingSite = takeIncomingSite() || null;
+  } catch { /* ignore a bad shared link */ }
   state.bioSupported = await detectBiometric();
   boot();
 }

@@ -85,7 +85,7 @@ clasp deploy -i AKfycbzFG3LfGKax-aQ6PfOWEUB5TTMOS9L5eoP_Dw7CpuhnjJjJAQEyXbFS8oyN
 
 If a change adds a permission to `appsscript.json`, run any function once in the editor to approve it. Until then, Google refuses calls to the web app.
 
-The front end is served by GitHub Pages from the `main` branch, root folder. When you change front-end files, bump `CACHE` in `sw.js` so installed apps pick up the new files.
+The front end is served by GitHub Pages from the `main` branch, root folder. When you change front-end files, bump the build number in **three** places so installed apps pick up the new files together: `BUILD` in `app.js`, `BUILD` in `sw.js`, and `<meta name="pv-build">` plus the `?v=` on `app.js` and `styles.css` in `index.html`. If a phone ever ends up with a page and script from different builds, the app notices, clears its cached files and reloads once; if that doesn't help, it shows "PassVolt was updated. Reload to continue."
 
 ## Testing locally
 
