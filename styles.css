@@ -937,3 +937,6 @@ textarea.field { height: auto; min-height: 70px; padding: 10px 14px; resize: ver
 .select-field > .icon:last-child { pointer-events: none; }
 .preset-note { display: flex; align-items: center; gap: 6px; color: var(--cyan); }
 .preset-note .icon { width: 14px; height: 14px; flex: none; }
+
+/* v3.5.1: focus lands on these (not a field) so the phone keyboard stays closed */
+#edit-title:focus, .preset-form:focus { outline: none; }

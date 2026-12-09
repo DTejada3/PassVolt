@@ -46,6 +46,8 @@ Tap the eye-off button on a site to hide it once you've updated its password. Hi
 
 Closing the add/edit screen (×, Escape or Back) with changes you haven't saved asks **Discard unsaved changes?** with **Keep editing** and **Discard**. The import screen asks the same after you've picked a file but before importing. The 5-minute idle lock never waits for this question, so unsaved edits are dropped when it locks.
 
+Opening a login to edit (or Add login) doesn't put the cursor in a field, so a phone's keyboard stays closed until you tap the field you want. The same goes for Add account, the Other provider chip, the reusable-password menu, and the reusable-password form in Settings.
+
 ## Reusable passwords
 
 **Settings → Reusable passwords** keeps labeled passwords you use on more than one site (for example *Personal* or *Work*). Add one with a label and a password (type it or tap the refresh icon to generate one), tap the pencil to change it, and tap the trash icon twice to delete it. Each one shows how many saved logins use that exact password.

@@ -13,7 +13,7 @@
 'use strict';
 
 // BUILD must match <meta name="pv-build"> in index.html and BUILD in sw.js.
-const BUILD = '3.5.0';
+const BUILD = '3.5.1';
 const HEAL_KEY = 'pv-heal';
 const API_TIMEOUT_MS = 30 * 1000;
 const API_TIMEOUT_LONG_MS = 60 * 1000; // batch import and the v1 upgrade
@@ -1452,7 +1452,8 @@ function openEditor(id, prefill) {
   $('quick').hidden = true;
   $('view-edit').hidden = false;
   $('view-edit').scrollTop = 0;
-  setTimeout(() => $('f-name').focus(), 50);
+  // Focus the heading, not a field, so a phone doesn't open its keyboard until you tap one.
+  setTimeout(() => $('edit-title').focus({ preventScroll: true }), 50);
 }
 
 /** Editor copy of an account: keeps both password and provider fields so switching type loses nothing. */
@@ -1572,7 +1573,6 @@ function onAccountsClick(e) {
   } else if (action === 'provider') {
     acc.provider = btn.dataset.provider;
     renderAccountEditors();
-    if (acc.provider === 'other') $('accounts').querySelector(`input[data-field="providerName"][data-idx="${i}"]`).focus();
   } else if (action === 'toggle') {
     const show = passInput.type === 'password';
     passInput.type = show ? 'text' : 'password';
@@ -1596,8 +1596,8 @@ function onAccountsClick(e) {
 function onAddAccount() {
   state.editAccounts.push(editorAccount(blankAccount()));
   renderAccountEditors();
-  const inputs = $('accounts').querySelectorAll('input[data-field="username"]');
-  inputs[inputs.length - 1].focus();
+  const cards = $('accounts').querySelectorAll('.acc-editor');
+  cards[cards.length - 1].scrollIntoView({ block: 'nearest', behavior: 'smooth' });
 }
 
 function normalizeUrl(raw) {
@@ -2625,7 +2625,6 @@ function onPresetPick(e) {
   syncPresetPick(i);
   const date = $('accounts').querySelector(`[data-pw-date="${i}"]`);
   if (date) date.hidden = acc.password !== acc._origPassword;
-  if (!p) pass.focus();
 }
 
 /* ---------- Settings manager ---------- */
@@ -2665,7 +2664,7 @@ function presetRow(p) {
 }
 
 function presetForm(edit) {
-  return h('div', { class: 'preset-row preset-form' },
+  return h('div', { class: 'preset-row preset-form', tabindex: '-1', role: 'group', 'aria-label': edit.id ? `Edit ${edit.origLabel}` : 'New reusable password' },
     h('label', { class: 'sub-label', for: 'preset-label', text: 'Label' }),
     h('input', { class: 'field', id: 'preset-label', value: edit.label, maxlength: String(PRESET_LABEL_MAX), placeholder: 'Personal', autocomplete: 'off', spellcheck: 'false', dataset: { presetField: 'label' } }),
     h('label', { class: 'sub-label', for: 'preset-pass', text: 'Password' }),
@@ -2687,7 +2686,7 @@ function onPresetAdd() {
   $('preset-error').textContent = '';
   state.presetEdit = { id: null, label: '', password: '', origLabel: '', origPassword: '' };
   renderPresets();
-  $('preset-label').focus();
+  focusPresetForm();
 }
 
 function openPresetForm(id) {
@@ -2696,7 +2695,15 @@ function openPresetForm(id) {
   $('preset-error').textContent = '';
   state.presetEdit = { id, label: p.label, password: p.password, origLabel: p.label, origPassword: p.password };
   renderPresets();
-  $('preset-label').focus();
+  focusPresetForm();
+}
+
+/** Moves focus to the form itself, not its Label field, so no keyboard opens until you tap a field. */
+function focusPresetForm() {
+  const form = $('preset-list').querySelector('.preset-form');
+  if (!form) return;
+  form.focus({ preventScroll: true });
+  form.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
 }
 
 function closePresetForm() {
