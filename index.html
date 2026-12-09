@@ -15,9 +15,9 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
-  <meta name="pv-build" content="3.5.1">
-  <link rel="stylesheet" href="styles.css?v=3.5.1">
-  <script src="app.js?v=3.5.1" defer></script>
+  <meta name="pv-build" content="3.6.0">
+  <link rel="stylesheet" href="styles.css?v=3.6.0">
+  <script src="app.js?v=3.6.0" defer></script>
 </head>
 <body>
   <!-- Loading -->
@@ -231,7 +231,7 @@
         <span class="menu-text"><span>Export encrypted backup</span><span class="muted small">Download a .json file</span></span>
         <span data-icon="chevronRight" class="muted"></span>
       </button>
-      <p class="muted small center-text settings-foot">PassVolt v3.5.1 · Locks after 5 min idle</p>
+      <p class="muted small center-text settings-foot">PassVolt v3.6 · Locks after 5 min idle</p>
     </div>
   </div>
 
@@ -371,6 +371,18 @@
   </div>
 
   <!-- Exit confirmation (Back at the root view) -->
+  <div id="delete-modal" class="modal-backdrop" hidden>
+    <section class="modal-card modal-card-danger" role="alertdialog" aria-modal="true" aria-labelledby="delete-title" aria-describedby="delete-desc">
+      <span class="modal-icon modal-icon-danger" data-icon="trash"></span>
+      <h2 id="delete-title">Delete this login?</h2>
+      <p class="muted small" id="delete-desc"></p>
+      <p class="form-error" id="delete-error" role="alert"></p>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-secondary" id="delete-cancel">Cancel</button>
+        <button type="button" class="btn btn-delete" id="delete-confirm">Delete</button>
+      </div>
+    </section>
+  </div>
   <div id="exit-modal" class="modal-backdrop" hidden>
     <section class="modal-card" role="alertdialog" aria-modal="true" aria-labelledby="exit-title" aria-describedby="exit-desc">
       <span class="modal-icon" data-icon="doorExit"></span>

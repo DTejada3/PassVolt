@@ -13,7 +13,7 @@
 'use strict';
 
 // BUILD must match <meta name="pv-build"> in index.html and BUILD in sw.js.
-const BUILD = '3.5.1';
+const BUILD = '3.6.0';
 const HEAL_KEY = 'pv-heal';
 const API_TIMEOUT_MS = 30 * 1000;
 const API_TIMEOUT_LONG_MS = 60 * 1000; // batch import and the v1 upgrade
@@ -667,6 +667,8 @@ function lockVault(reason, { auto = false } = {}) {
   $('quick-list').replaceChildren();
   $('preset-list').replaceChildren();
   $('discard-modal').hidden = true;
+  $('delete-confirm').disabled = false;
+  closeDeleteModal();
   discard.onDiscard = null;
   showLock(reason, { auto });
 }
@@ -1329,7 +1331,8 @@ function renderAccount(id, a, i, total, compact) {
         h('span', { class: 'acc-value sso-line', text: `Signed in with ${prov}` })),
       h('div', { class: 'acc-row' },
         h('span', { class: 'acc-value' + (a.username ? '' : ' empty'), text: a.username || 'No linked account' }),
-        a.username ? copyPill('Account', 'copy-user', id, i) : null));
+        a.username ? copyPill('Account', 'copy-user', id, i) : null,
+        compact ? null : quickDeleteBtn(id, i, who)));
   } else {
     const shown = state.revealed.has(key);
     parts.push(
@@ -1339,6 +1342,7 @@ function renderAccount(id, a, i, total, compact) {
       h('div', { class: 'acc-row' },
         h('span', { class: 'acc-value secret' + (shown ? '' : ' masked'), text: shown ? a.password : '••••••••' }),
         h('button', { type: 'button', class: 'reveal', 'aria-label': shown ? 'Hide password' : 'Show password', dataset: { action: 'reveal', id, idx: i } }, icon(shown ? 'eyeOff' : 'eye')),
+        compact ? null : quickDeleteBtn(id, i, who),
         a.password ? copyPill('Pass', 'copy-pass', id, i) : null));
     if (!compact && a.passwordUpdatedAt && fmtDate(a.passwordUpdatedAt)) {
       parts.push(h('div', { class: 'pw-date' }, icon('clock'), h('span', { text: `Password updated: ${fmtDate(a.passwordUpdatedAt)}` })));
@@ -1357,6 +1361,12 @@ function renderAccount(id, a, i, total, compact) {
     }
   }
   return h('div', { class: 'account' }, ...parts);
+}
+
+function quickDeleteBtn(id, i, who) {
+  const e = state.entries.get(id);
+  const what = who || (e ? e.name : 'this login');
+  return h('button', { type: 'button', class: 'quick-del', 'aria-label': `Delete ${what}`, dataset: { action: 'quick-delete', id, idx: i } }, icon('trash'));
 }
 
 const COPY_LABELS = { User: 'Copy username', Pass: 'Copy password', Account: 'Copy linked account', Notes: 'Copy notes' };
@@ -1401,8 +1411,10 @@ async function onListClick(e) {
     if (await copyText(acc.password, true)) flashCopied(btn);
   } else if (action === 'copy-notes' && acc) {
     if (await copyText(acc.notes, true)) flashCopied(btn);
+  } else if (action === 'quick-delete' && acc) {
+    askDelete(id, idx);
   } else if (action === 'delete-broken') {
-    if (confirm("Delete this unreadable login? This can't be undone.")) await removeEntry(id);
+    askDelete(id, null);
   }
 }
 
@@ -1740,27 +1752,25 @@ async function onDelete() {
   const id = state.editingId;
   const e = id && state.entries.get(id);
   if (!e) return;
-  const n = e.accounts.length;
-  if (!confirm(`Delete ${e.name}${n > 1 ? ` and its ${n} accounts` : ''}? This can't be undone.`)) return;
-  if (await removeEntry(id)) closeEditor();
+  askDelete(id, null, true);
 }
 
+/** Deletes a site's row from the sheet and from memory. Throws if the server refuses. */
 async function removeEntry(id) {
   try {
     await api('delete', { id });
   } catch (ex) {
-    if (ex.code !== 'not_found') {
-      const msg = errorMessage(ex);
-      if (!$('view-edit').hidden) $('edit-error').textContent = msg;
-      else toast(msg);
-      return false;
-    }
+    if (ex.code !== 'not_found') throw ex;
   }
+  if (!state.dek) return;
   state.rows.delete(id);
   state.entries.delete(id);
-  renderList();
-  toast('Deleted');
-  return true;
+  state.openCards.delete(id);
+  state.searchOpen.delete(id);
+  const store = loadHiddenStore();
+  delete store.ids[id];
+  delete store.pending[id];
+  saveHiddenStore(store);
 }
 
 /* ---------- Password generator and strength ---------- */
@@ -2321,6 +2331,7 @@ function handleBack() {
   if (loaderBlocking()) return true;
   if (isOpen('exit-modal')) return void closeExitModal(), true;
   if (isOpen('discard-modal')) return void onDiscardKeep(), true;
+  if (isOpen('delete-modal')) return void closeDeleteModal(), true;
   if (isOpen('view-edit')) return void requestCloseEditor(), true;
   if (isOpen('quick')) return void closeQuick(), true;
   if (isOpen('view-import')) return void requestLeaveImport(openSettings), true;
@@ -2829,6 +2840,97 @@ async function savePresets(list, message, btn) {
 }
 
 /* ================================================================== */
+/* Delete with a confirmation prompt (tile trash button and editor)    */
+/* ================================================================== */
+
+const del = { id: null, idx: null, fromEditor: false };
+
+/** What a delete removes, in words: "dana@example.com and its password". */
+function deleteSubject(a) {
+  if (a.type === 'sso') return `The ${providerName(a)} sign-in${a.username ? ` for ${a.username}` : ''}`;
+  return a.username ? `${a.username} and its password` : 'This login and its password';
+}
+
+/**
+ * Opens the prompt. idx is an account index (tile trash button) or null (the whole site,
+ * from the editor). A site with one account is always deleted whole.
+ */
+function askDelete(id, idx, fromEditor = false) {
+  const e = state.entries.get(id);
+  Object.assign(del, { id, idx, fromEditor });
+  let title;
+  let desc;
+  if (!e) {
+    title = 'Delete this unreadable login?';
+    desc = "It can't be decrypted, so its contents can't be shown. It will be removed from your Google Sheet. This can't be undone.";
+  } else {
+    const n = e.accounts.length;
+    const one = idx != null && n > 1 ? e.accounts[idx] : null;
+    if (one) {
+      const left = n - 1;
+      title = `Delete ${one.label || `Account ${idx + 1}`} from ${e.name}?`;
+      desc = `${deleteSubject(one)} will be removed from your vault and Google Sheet. ${e.name}'s other ${left === 1 ? 'account stays' : `${left} accounts stay`}. This can't be undone.`;
+    } else {
+      title = `Delete ${e.name}?`;
+      desc = n > 1
+        ? `All ${n} of its accounts will be removed from your vault and Google Sheet. This can't be undone.`
+        : `${deleteSubject(e.accounts[0])} will be removed from your vault and Google Sheet. This can't be undone.`;
+    }
+  }
+  $('delete-title').textContent = title;
+  $('delete-desc').textContent = desc;
+  $('delete-error').textContent = '';
+  $('delete-modal').hidden = false;
+  setTimeout(() => $('delete-cancel').focus(), 50);
+}
+
+function closeDeleteModal() {
+  if ($('delete-confirm').disabled) return; // a delete is being saved
+  $('delete-modal').hidden = true;
+  $('delete-error').textContent = '';
+  Object.assign(del, { id: null, idx: null, fromEditor: false });
+}
+
+/** Forgets per-account screen state (revealed passwords, open notes) for one site. */
+function forgetAccountState(id) {
+  for (const set of [state.revealed, state.notesOpen]) {
+    for (const k of [...set]) if (k.startsWith(id + ':')) set.delete(k);
+  }
+}
+
+async function onDeleteConfirm() {
+  const { id, idx, fromEditor } = del;
+  const e = state.entries.get(id);
+  const btn = $('delete-confirm');
+  $('delete-error').textContent = '';
+  setBusy(btn, true, 'Deleting…');
+  try {
+    if (e && idx != null && e.accounts.length > 1) {
+      const entry = { ...e, accounts: e.accounts.filter((_, j) => j !== idx) };
+      const { iv, ct } = await encryptEntry(id, entry);
+      const res = await api('save', { id, iv, ct });
+      if (!state.dek) return; // locked while saving
+      state.rows.set(id, { id, iv, ct, updated: res.updated });
+      state.entries.set(id, entry);
+    } else {
+      await removeEntry(id);
+      if (!state.dek) return;
+    }
+  } catch (ex) {
+    $('delete-error').textContent = errorMessage(ex);
+    return;
+  } finally {
+    setBusy(btn, false);
+  }
+  forgetAccountState(id);
+  closeDeleteModal();
+  if (fromEditor) closeEditor();
+  if (state.quickSite) renderQuick();
+  renderList();
+  toast('Deleted');
+}
+
+/* ================================================================== */
 /* Unsaved changes guard                                              */
 /* ================================================================== */
 
@@ -3036,6 +3138,11 @@ async function init() {
   on('show-hidden', 'click', onShowHidden);
   on('unhide-all', 'click', onUnhideAll);
   on('discard-keep', 'click', onDiscardKeep);
+  on('delete-cancel', 'click', closeDeleteModal);
+  on('delete-confirm', 'click', onDeleteConfirm);
+  on('delete-modal', 'click', (e) => {
+    if (e.target === e.currentTarget) closeDeleteModal();
+  });
   on('discard-confirm', 'click', onDiscardConfirm);
   // Closing or reloading the page with unsaved edits: the browser asks first.
   addEventListener('beforeunload', (e) => {
@@ -3056,6 +3163,7 @@ async function init() {
     if (e.key !== 'Escape') return;
     if (!$('exit-modal').hidden) onExitCancel();
     else if (!$('discard-modal').hidden) onDiscardKeep();
+    else if (!$('delete-modal').hidden) closeDeleteModal();
     else if (!$('view-edit').hidden) requestCloseEditor();
     else if (!$('quick').hidden) closeQuick();
   });
